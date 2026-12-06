@@ -5,9 +5,19 @@ import { applyAsset, browsePackage, logMessage, setProject, useEditor } from "@/
 import { api } from "./api";
 import { importModel } from "./importModel";
 
-export type NewAssetKind = "scene" | "material" | "lens";
+export type NewAssetKind = "scene" | "material" | "shader" | "lens";
 
-/** Asks for a name, writes the file and, for a scene, opens it. */
+const NEW_SHADER = `// A surface shader: shade() returns the colour of one point of a surface.
+// A @property line adds a value that materials set in the Inspector.
+//
+// @property tint: color = #ffffff
+// @property brightness: f32 = 1.0 range(0, 2)
+fn shade(s: Surface) -> vec3<f32> {
+    return s.color * material.tint * material.brightness * lighting(s);
+}
+`;
+
+/** Asks for a name, writes the file and, for a scene or a shader, opens it. */
 export async function createAsset(kind: NewAssetKind): Promise<void> {
   const name = window.prompt(`Name of the new ${kind}`);
   if (!name?.trim()) return;
@@ -17,10 +27,12 @@ export async function createAsset(kind: NewAssetKind): Promise<void> {
       ? await api.createAsset(`scenes/${safe}.scene.json`, JSON.stringify({ version: 1, entities: [] }))
       : kind === "material"
         ? await api.createAsset(`materials/${safe}.material.json`, JSON.stringify({ version: 1, shader: null, color: [0.8, 0.8, 0.8] }))
-        : await api.createAsset(`lenses/${safe}.lens.json`, JSON.stringify(DEFAULT_LENS));
+        : kind === "shader"
+          ? await api.createAsset(`shaders/${safe}.wgsl`, NEW_SHADER)
+          : await api.createAsset(`lenses/${safe}.lens.json`, JSON.stringify(DEFAULT_LENS));
     setProject(result.project);
     browsePackage("project");
-    if (kind === "scene") await applyAsset(result.guid);
+    if (kind === "scene" || kind === "shader") await applyAsset(result.guid);
   } catch (error) {
     logMessage("error", (error as Error).message);
   }

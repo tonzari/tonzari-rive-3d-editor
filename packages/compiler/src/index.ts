@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { Euler, MathUtils, Matrix4, Vector3 } from "three";
 import {
   CAMERA, CAMERA_CONTROL, DEFAULT_LENS, LIGHT, LensDoc, MESH_RENDERER, MaterialDoc, PROPERTY_NAME, type Entity, type RiveOutline,
-  type RiveProperty, SCENE_INPUTS, type SceneDoc, actionRule, cameraOptics, canBind, conditionKind, expandScene, isSceneInput,
-  resolvedProps,
+  type RiveProperty, SCENE_INPUTS, type SceneDoc, type ShaderInterface, actionRule, cameraOptics, canBind, conditionKind, expandScene,
+  isSceneInput, materialStruct, packShaderProperties, resolvedProps, shaderInterface,
 } from "@rive3d/core";
 import { type Project, prefabSources, readJson, resolveAssetRef } from "@rive3d/core/project";
 
@@ -71,6 +71,11 @@ export interface CompileResult {
   properties: HostProperty[];
   /** The source of each component script, in the order of `components/c<N>.as`. */
   scripts: string[];
+  /**
+   * Each surface shader as written: its guid, its path within its package,
+   * and how many lines the prelude put ahead of its own first one.
+   */
+  shaders: Array<{ guid: string; path: string; offset: number }>;
   stats: { scenes: number; draws: number; meshes: number; shaders: number; lights: number; behaviours: number; textures: number };
 }
 
@@ -260,6 +265,22 @@ export async function compileScenes(
   // the standard surface.
   const meshFiles = new Map<string, string>(); // guid -> source file
   const shaderFiles = new Map<string, string>(); // guid -> source file
+  const shaderPaths = new Map<string, string>(); // guid -> path within its package
+  // Each shader's source and the properties it declares, read once.
+  const shaderSources = new Map<string, { source: string; declared: ShaderInterface }>();
+  const shaderSource = async (guid: string, file: string, name: string) => {
+    let entry = shaderSources.get(guid);
+    if (!entry) {
+      const source = await readFile(file, "utf8");
+      entry = { source, declared: shaderInterface(source) };
+      shaderSources.set(guid, entry);
+      for (const problem of entry.declared.problems) allWarnings.push(`${name}, line ${problem.line}: ${problem.message}`);
+    }
+    return entry;
+  };
+  // The prelude with the uniform struct of one shader's properties in place.
+  const withPrelude = (source: string, declared: ShaderInterface["properties"]) =>
+    prelude.replace("//#material", () => materialStruct(declared)) + "\n" + source;
   const scriptFiles = new Map<string, { file: string; className: string }>(); // component id -> script
   // Image name in the Rive project -> its bytes. The name is the file name
   // without its extension, which is how the runtime asks for it.
@@ -356,6 +377,8 @@ export async function compileScenes(
         let color = [1, 1, 1];
         let shader = 0;
         let texture = -1;
+        // The values of the shader's properties, as the floats of its uniform.
+        let shaderProps: number[] = [];
         const materialAsset = resolveAssetRef(project, props.material);
         if (props.material && !materialAsset) warnings.push(`${entity.name}: material ${String(props.material)} not found`);
         if (materialAsset?.type === "material") {
@@ -375,7 +398,10 @@ export async function compileScenes(
             const shaderAsset = resolveAssetRef(project, material.shader);
             if (shaderAsset?.type === "shader") {
               shaderFiles.set(shaderAsset.guid, shaderAsset.file);
+              shaderPaths.set(shaderAsset.guid, shaderAsset.path);
               shader = [...shaderFiles.keys()].indexOf(shaderAsset.guid) + 1;
+              const { declared } = await shaderSource(shaderAsset.guid, shaderAsset.file, shaderAsset.name);
+              shaderProps = packShaderProperties(declared, material.props);
             } else {
               warnings.push(`${materialAsset.name}: shader ${material.shader} not found, using the standard one`);
             }
@@ -388,7 +414,7 @@ export async function compileScenes(
           const images = glbBaseColorImages(await readFile(mesh.file));
           meshTextures.push(images.map((image, i) => (image ? textureIndex(`m_${mesh.guid}_${i}`, () => image) : -1)));
         }
-        draws.push({ entity: index, mesh: [...meshFiles.keys()].indexOf(mesh.guid), color, shader, texture });
+        draws.push({ entity: index, mesh: [...meshFiles.keys()].indexOf(mesh.guid), color, shader, texture, ...(shaderProps.length > 0 ? { props: shaderProps } : {}) });
       } else if (instance.type === CAMERA) {
         const isMain = props.main === true;
         if (!camera || (isMain && !cameraIsMain)) {
@@ -762,9 +788,13 @@ export async function compileScenes(
   };
 
   for (const file of RUNTIME_FILES) await put(`${SCRIPT_DIR}/${file}`, await readFile(join(RUNTIME_DIR, file)));
-  await put(`${FILE_PREFIX}standard.wgsl`, prelude + "\n" + (await readFile(join(RUNTIME_DIR, "standard.wgsl"), "utf8")));
+  await put(`${FILE_PREFIX}standard.wgsl`, withPrelude(await readFile(join(RUNTIME_DIR, "standard.wgsl"), "utf8"), []));
+  const writtenShaders: CompileResult["shaders"] = [];
   for (const [guid, file] of shaderFiles) {
-    await put(`${FILE_PREFIX}shader_${guid}.wgsl`, prelude + "\n" + (await readFile(file, "utf8")));
+    const { source, declared } = await shaderSource(guid, file, guid);
+    const text = withPrelude(source, declared.properties);
+    writtenShaders.push({ guid, path: shaderPaths.get(guid) ?? guid, offset: text.slice(0, text.length - source.length).split("\n").length - 1 });
+    await put(`${FILE_PREFIX}shader_${guid}.wgsl`, text);
   }
   // Data files and images are embedded only when the markup declares them,
   // each under its file name without the extension. They sit at the top of
@@ -902,7 +932,7 @@ export async function compileScenes(
   }
 
   return {
-    outDir, warnings, properties: [...properties.values()], scripts: scripts.map((s) => s.file),
+    outDir, warnings, properties: [...properties.values()], scripts: scripts.map((s) => s.file), shaders: writtenShaders,
     stats: {
       scenes: scenes.length, draws: stats.draws, meshes: meshFiles.size, shaders: shaderFiles.size + 1,
       lights: stats.lights, behaviours: stats.behaviours, textures: textures.size,

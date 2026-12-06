@@ -19,6 +19,26 @@ pnpm dev
 Open http://localhost:5310. Projects are kept in `~/Projects/rive-3d-projects` unless you choose another folder (set `RIVE3D_PROJECTS` to change the default). The first time, a starter project is made there.
 
 
+## Materials and shaders
+
+A material has a colour, a texture and a shader, and is edited in the Inspector on the Mesh Renderer that uses it. One that comes from a package is read-only: **Make editable** copies it into the project and gives the renderer the copy.
+
+A surface shader is a `.wgsl` file with one function, `fn shade(s: Surface) -> vec3<f32>`. Double-click one in the Project panel, or use the code button beside a material's shader, to open its code in a tab; ⌘S saves it and rebuilds Riv Render, and what the build says about it is underlined in the code. Assets, New shader… starts one. A shader from a package opens read-only, with **Copy to project**.
+
+A shader declares what its materials can set in comments, and reads each as `material.<name>`:
+
+```wgsl
+// @property cellSize: f32 = 1.0 range(0.1, 10)
+// @property tint: color = #ffffff
+// @property striped: bool = false
+// @property offset: vec2 = (0, 0)
+fn shade(s: Surface) -> vec3<f32> {
+    return s.color * material.tint * lighting(s);
+}
+```
+
+The types are `f32` (a slider when it has a range), `bool` (0 or 1 in the shader), `vec2`, `vec3`, `vec4` and `color` (picked in sRGB, linear in the shader). Each shows in the Inspector under the material's shader, and a material stores only the values that differ from the shader's defaults. The Scene view draws every material as a plain lit surface; Riv Render shows the shader.
+
 ## Working with the Rive editor
 
 A project can be linked to a file in your Rive account, to make UI, animation and state machines around the 3D scenes in the Rive editor. File, Rive editor… does it:

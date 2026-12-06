@@ -18,7 +18,7 @@ export const TYPE_HINTS: Record<AssetType, string> = {
   scene: "Double-click to open",
   model: "Double-click to add to the scene",
   material: "Double-click to apply to the selected entity",
-  shader: "Pick it as a material's shader in the inspector",
+  shader: "Double-click to open its code. Pick it as a material's shader in the inspector",
   prefab: "Double-click to add an instance to the scene",
   component: "Add it to an entity from the inspector",
   texture: "Pick it as a material's texture in the inspector",

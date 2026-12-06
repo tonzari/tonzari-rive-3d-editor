@@ -4,7 +4,15 @@
 //     fn shade(s: Surface) -> vec3<f32>
 //
 // returning a linear colour. `lighting(s)` gives the scene's lights on the
-// surface, and `frame` and `object` hold the uniforms below.
+// surface, and `frame` holds the uniforms below.
+//
+// A shader declares what its materials can set in comments:
+//
+//     // @property cellSize: f32 = 1.0 range(0.1, 10)
+//     // @property dark: color = #8c8c8c
+//
+// with a type of f32, bool (an f32 of 0 or 1), vec2, vec3, vec4 or color (a
+// linear vec3), and reads each as `material.cellSize`.
 
 struct Frame {
     viewProj: mat4x4<f32>,
@@ -18,13 +26,12 @@ struct Frame {
     lightColor: array<vec4<f32>, 4>,
 };
 
-struct Object {
-    model: mat4x4<f32>,
-    color: vec4<f32>,
-};
+// The compiler writes `struct Material` on the next line: the model matrix,
+// the material's colour, then the properties the shader declares.
+//#material
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var<uniform> object: Object;
+@group(0) @binding(1) var<uniform> material: Material;
 // The base colour texture; plain white when the surface has none.
 @group(0) @binding(2) var baseTexture: texture_2d<f32>;
 @group(0) @binding(3) var baseSampler: sampler;
@@ -79,13 +86,13 @@ fn lighting(s: Surface) -> vec3<f32> {
     @location(2) uv: vec2<f32>,
 ) -> VOut {
     var out: VOut;
-    let world = object.model * vec4<f32>(position, 1.0);
+    let world = material.model * vec4<f32>(position, 1.0);
     out.position = frame.viewProj * world;
     out.worldPos = world.xyz;
     // The cofactor matrix keeps normals right under non-uniform scale.
-    let a = object.model[0].xyz;
-    let b = object.model[1].xyz;
-    let c = object.model[2].xyz;
+    let a = material.model[0].xyz;
+    let b = material.model[1].xyz;
+    let c = material.model[2].xyz;
     out.normal = cross(b, c) * normal.x + cross(c, a) * normal.y + cross(a, b) * normal.z;
     out.uv = uv;
     return out;
@@ -98,7 +105,7 @@ fn lighting(s: Surface) -> vec3<f32> {
     s.uv = in.uv;
     let texel = textureSample(baseTexture, baseSampler, in.uv);
     // An image's view is rgba8unorm, so a sample is still sRGB-encoded.
-    s.color = toLinear(object.color.rgb) * toLinear(texel.rgb);
+    s.color = toLinear(material.color.rgb) * toLinear(texel.rgb);
     s.viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
     s.time = frame.info.y;
     return vec4<f32>(toSrgb(shade(s)), 1.0);

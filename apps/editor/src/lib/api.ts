@@ -108,6 +108,13 @@ export const api = {
     request<ProjectPayload>("/api/projects/create", { method: "POST", body: JSON.stringify({ dir, name }) }),
   rescan: () => request<ProjectPayload>("/api/rescan", { method: "POST" }),
   assetJson: <T>(guid: string) => request<T>(assetUrl(guid)),
+  /** The asset's file as text, for the kinds that are: a shader. */
+  assetText: async (guid: string) => {
+    const response = await fetch(assetUrl(guid));
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    return response.text();
+  },
+  saveAssetText: (guid: string, text: string) => request<{ ok: true }>(assetUrl(guid), { method: "PUT", body: text }),
   saveAsset: (guid: string, value: unknown) =>
     request<{ ok: true }>(assetUrl(guid), { method: "PUT", body: JSON.stringify(value) }),
   createAsset: (path: string, content: BodyInit, source?: { format: string; fileName: string }, overwrite = false) => {
