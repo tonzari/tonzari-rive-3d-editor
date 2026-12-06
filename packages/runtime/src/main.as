@@ -9,7 +9,10 @@
 //   entities [{ name, parent (index or -1), t [position, rotation, scale], tags? }]
 //   camera { entity, focalLength (mm, full frame), aperture (f-number), near, far }
 //   lights [{ entity, type 0|1, color [r,g,b], range }]
-//   draws  [{ entity, mesh, color [r,g,b], shader, texture }]
+//   draws  [{ entity, mesh, color [r,g,b], shader, texture, props? }]
+//
+// `props` holds the values of the properties the draw's shader declares, as
+// the floats that follow the model matrix and the colour in its uniform.
 //
 // `mesh`, `shader` and `texture` are indices into the generated `assets` module, which
 // names every blob, shader and image as a literal the build can see. The generated
@@ -45,7 +48,8 @@ import { Behaviour, Camera, Entity, Scene } from "./engine";
 import { createBehaviours } from "./behaviours";
 
 const FRAME_BYTES: u32 = 240;
-const OBJECT_BYTES: u32 = 80;
+/// The model matrix and the colour, which every material's uniform starts with.
+const OBJECT_FLOATS: i32 = 20;
 const VERTEX_FLOATS: i32 = 8;
 const MAX_LIGHTS: i32 = 4;
 
@@ -113,7 +117,10 @@ class Draw {
     g: f32 = 1;
     b: f32 = 1;
     pipeline: GPUPipeline;
-    ubo: GPUBuffer = new GPUBuffer(BufferUsage.uniform, OBJECT_BYTES);
+    /// The material's uniform: the model matrix, the colour, then the values
+    /// of the shader's properties, which are written once.
+    data: ArrayBuffer;
+    ubo: GPUBuffer;
     /// Index of the texture to draw with, or -1 for none.
     texture: i32 = -1;
     /// Made on first draw, and again once the texture has decoded.
@@ -121,10 +128,19 @@ class Draw {
     /// True once `group` holds the real texture rather than the white stand-in.
     textured: bool = false;
 
-    constructor(entity: Entity, part: Part, pipeline: GPUPipeline) {
+    constructor(entity: Entity, part: Part, pipeline: GPUPipeline, props: Array<f64>?) {
         this.entity = entity;
         this.part = part;
         this.pipeline = pipeline;
+        let extra = props != null ? props.length : 0;
+        let bytes = (OBJECT_FLOATS + extra) * 4;
+        this.data = new ArrayBuffer(bytes);
+        this.ubo = new GPUBuffer(BufferUsage.uniform, <u32>bytes);
+        if (props != null) {
+            for (let i = 0; i < extra; i++) {
+                writeF32(this.data, OBJECT_FLOATS + i, <f32>props[i]);
+            }
+        }
     }
 }
 
@@ -143,7 +159,6 @@ export class Main extends Layout {
     lights: Array<Light> = [];
     scene: Scene = new Scene();
     behaviours: Array<Behaviour> = [];
-    objectData: ArrayBuffer = new ArrayBuffer(OBJECT_BYTES);
     images: Array<Image?> = [];
     textureViews: Array<GPUTextureView?> = [];
     whiteView: GPUTextureView? = null;
@@ -377,9 +392,10 @@ export class Main extends Layout {
                     continue;
                 }
                 let color = entry.numbers("color");
+                let props = entry.numbers("props");
                 for (let p = 0; p < model.parts.length; p++) {
                     let part = model.parts[p];
-                    let draw = new Draw(entity, part, pipeline);
+                    let draw = new Draw(entity, part, pipeline, props);
                     // A material's texture replaces the model's own.
                     let override = entry.intOr("texture", -1);
                     draw.texture = override >= 0 ? override : part.texture;
@@ -864,19 +880,19 @@ export class Main extends Layout {
         this.frameUbo.update(0, frame);
 
         let draws = this.draws;
-        let scratch = this.objectData;
         for (let i = 0; i < draws.length; i++) {
             let draw = draws[i];
             if (!draw.entity.shown) {
                 continue;
             }
             this.bind(draw);
-            (draw.entity.world * draw.part.local).writeToBuffer(scratch, 0);
-            writeF32(scratch, 16, draw.r);
-            writeF32(scratch, 17, draw.g);
-            writeF32(scratch, 18, draw.b);
-            writeF32(scratch, 19, 1);
-            draw.ubo.update(0, scratch);
+            let data = draw.data;
+            (draw.entity.world * draw.part.local).writeToBuffer(data, 0);
+            writeF32(data, 16, draw.r);
+            writeF32(data, 17, draw.g);
+            writeF32(data, 18, draw.b);
+            writeF32(data, 19, 1);
+            draw.ubo.update(0, data);
         }
 
         this.passDesc.depthView = depthView;

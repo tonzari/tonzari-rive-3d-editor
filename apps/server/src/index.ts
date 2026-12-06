@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
 import {
   type HostProperty, type SceneInput, compileScenes, isOwnedFile, markupArtboardSize, readRiveOutline, riveFolder, riveLink, riveName,
+  type CompileResult,
 } from "@rive3d/compiler";
 import {
   ASSETS_DIR, AssetMeta, CAMERA, LIGHT, META_SUFFIX, LensDoc, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc,
@@ -147,12 +148,14 @@ async function applyScene(scene: OpenDoc): Promise<void> {
   let errors: string[] = [];
   let stats: unknown = null;
   let scripts: string[] = [];
+  let shaders: CompileResult["shaders"] = [];
   try {
     const skipped: string[] = [];
     const result = await compileScenes(project, await sceneInputs(scene, true, skipped), buildDir, { source: riveFolder(projectDir) });
     warnings = [...skipped, ...result.warnings];
     stats = result.stats;
     scripts = result.scripts;
+    shaders = result.shaders;
     if (!rive || rive.exited) {
       rive = new RiveSession(buildDir, project.manifest.render);
       const mark = rive.mark();
@@ -172,8 +175,8 @@ async function applyScene(scene: OpenDoc): Promise<void> {
     errors = [(error as Error).message];
   }
   liveScene = scene;
-  warnings = nameScripts(warnings, scripts);
-  errors = nameScripts(errors, scripts);
+  warnings = nameShaders(nameScripts(warnings, scripts), shaders);
+  errors = nameShaders(nameScripts(errors, scripts), shaders);
   broadcast(JSON.stringify({ type: "compiled", ok, ms: performance.now() - started, warnings, errors, stats }));
 }
 
@@ -182,6 +185,19 @@ const nameScripts = (lines: string[], scripts: string[]) =>
   lines.map((line) => line.replace(/\b(?:rive3d\/)?components\/c(\d+)\b/g, (whole, n) => {
     const file = scripts[Number(n)];
     return file ? relative(projectDir, file) : whole;
+  }));
+
+/**
+ * Puts a shader's own path and line where Rive's messages name its copy in
+ * the build, which has the prelude ahead of it. The shader editor reads
+ * `<path>:<line>:<column>` back out of these.
+ */
+const nameShaders = (lines: string[], shaders: CompileResult["shaders"]) =>
+  lines.map((line) => line.replace(/\br3d_shader_([\w-]+)\.wgsl:(\d+):(\d+)/g, (whole, guid, row, column) => {
+    const shader = shaders.find((s) => s.guid === guid);
+    const own = Number(row) - (shader?.offset ?? 0);
+    // A line of the prelude: the shader as a whole is what is wrong.
+    return shader ? `${shader.path}:${Math.max(own, 1)}:${own >= 1 ? column : 1}` : whole;
   }));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -966,7 +982,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       // reports the size it will be.
       const shot = join(frameDir, "check.png");
       const check = await runRive([exportDir, `--screenshot=${shot}`, "--advance=1"]);
-      const checkLines = nameScripts(cleanLines(check.output), compiled.scripts);
+      const checkLines = nameShaders(nameScripts(cleanLines(check.output), compiled.scripts), compiled.shaders);
       const built = /built \((\d+) bytes/.exec(check.output);
       const failed = check.code !== 0 || !built || /\b[1-9]\d* errors\b/.test(check.output);
       if (failed) return result({ ok: false, stage: "check", log: checkLines.slice(-30) });

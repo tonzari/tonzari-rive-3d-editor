@@ -14,6 +14,7 @@ import {
 } from "@rive3d/core";
 import { create } from "zustand";
 import { type ProjectPayload, type RiveOutlinePayload, api } from "@/lib/api";
+import { showShader } from "@/lib/dock";
 import { pushScene } from "@/lib/preview";
 
 export type GizmoMode = "translate" | "rotate" | "scale";
@@ -30,6 +31,8 @@ interface EditorState {
   assetIndex: Map<string, AssetRecord>;
   materials: Record<string, MaterialDoc>;
   lenses: Record<string, LensDoc>;
+  /** The source of each shader that has been asked for, by guid. */
+  shaders: Record<string, string>;
   /** Every prefab of the project by guid, for expanding instances. */
   prefabs: Record<string, PrefabDoc>;
   sceneGuid: string | null;
@@ -65,7 +68,7 @@ let lastEditKey: string | null = null;
 let lastEditTime = 0;
 
 export const useEditor = create<EditorState>(() => ({
-  project: null, assetIndex: new Map(), materials: {}, lenses: {}, prefabs: {}, sceneGuid: null, docType: "scene",
+  project: null, assetIndex: new Map(), materials: {}, lenses: {}, shaders: {}, prefabs: {}, sceneGuid: null, docType: "scene",
   scene: null, view: null, origins: new Map(), selectedId: null, rive: null, riveSelected: null,
   dirty: false, gizmo: "translate", fly: localStorage.getItem(FLY_KEY) === "1", past: [], future: [], log: [], error: null,
   browsing: "project", importing: false,
@@ -171,11 +174,83 @@ export async function loadMaterial(guid: string, force = false): Promise<void> {
   }
 }
 
+// A slider sends many values in a row: one write at a time per material,
+// and of what is waiting only the newest.
+const materialWrites = new Map<string, { next: MaterialDoc | null }>();
+
 export async function saveMaterial(guid: string, doc: MaterialDoc): Promise<void> {
   set((s) => ({ materials: { ...s.materials, [guid]: doc } }));
-  await api.saveAsset(guid, doc);
-  // The compiler reads materials from disk, so the preview needs a recompile.
-  push();
+  const writing = materialWrites.get(guid);
+  if (writing) {
+    writing.next = doc;
+    return;
+  }
+  const state: { next: MaterialDoc | null } = { next: doc };
+  materialWrites.set(guid, state);
+  try {
+    while (state.next) {
+      const current = state.next;
+      state.next = null;
+      await api.saveAsset(guid, current);
+      // The compiler reads materials from disk, so the preview needs a recompile.
+      push();
+    }
+  } catch (error) {
+    logMessage("error", `Could not save the material: ${(error as Error).message}`);
+  } finally {
+    materialWrites.delete(guid);
+  }
+}
+
+/** Loads a shader's source into the cache the inspector and the shader editor read. */
+export async function loadShader(guid: string, force = false): Promise<void> {
+  if (!force && get().shaders[guid] !== undefined) return;
+  try {
+    const source = await api.assetText(guid);
+    set((s) => ({ shaders: { ...s.shaders, [guid]: source } }));
+  } catch (error) {
+    logMessage("error", `Shader ${guid}: ${(error as Error).message}`);
+  }
+}
+
+/** Writes a shader of the project. True when it is saved. */
+export async function saveShader(guid: string, source: string): Promise<boolean> {
+  try {
+    await api.saveAssetText(guid, source);
+    set((s) => ({ shaders: { ...s.shaders, [guid]: source } }));
+    // The compiler reads shaders from disk, so the preview needs a recompile.
+    push();
+    return true;
+  } catch (error) {
+    logMessage("error", `Could not save the shader: ${(error as Error).message}`);
+    return false;
+  }
+}
+
+/**
+ * Copies a material or a shader of a package into the project, where it can
+ * be changed. Gives the guid of the copy, or null when it failed.
+ */
+export async function copyToProject(guid: string): Promise<string | null> {
+  const asset = resolveAsset(guid);
+  if (!asset || (asset.type !== "material" && asset.type !== "shader")) return null;
+  const extension = asset.type === "material" ? ".material.json" : ".wgsl";
+  const folder = asset.type === "material" ? "materials" : "shaders";
+  const taken = new Set(assetsOfType(asset.type).filter((a) => a.package === "project").map((a) => a.path.toLowerCase()));
+  let path = "";
+  for (let n = 1; ; n++) {
+    path = `${folder}/${asset.name}${n > 1 ? ` ${n}` : ""}${extension}`;
+    if (!taken.has(path.toLowerCase())) break;
+  }
+  try {
+    const result = await api.createAsset(path, await api.assetText(asset.guid));
+    setProject(result.project);
+    logMessage("info", `Copied ${asset.name} into the project: ${path}`);
+    return result.guid;
+  } catch (error) {
+    logMessage("error", `Could not copy ${asset.name}: ${(error as Error).message}`);
+    return null;
+  }
 }
 
 /** Loads a lens's document into the cache the scene view and inspector read. */
@@ -633,6 +708,8 @@ export async function applyAsset(guid: string): Promise<void> {
         return;
       }
       setComponentProp(target.id, MESH_RENDERER, "material", asset.guid);
+    } else if (asset.type === "shader") {
+      showShader(asset.guid, asset.name);
     } else if (asset.type === "lens") {
       const target = view?.entities.find((e) => e.id === selectedId);
       if (!target?.components.some((c) => c.type === CAMERA)) {

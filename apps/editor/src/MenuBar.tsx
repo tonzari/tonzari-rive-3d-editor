@@ -73,6 +73,7 @@ export function MenuBar({ onBuild, onRive }: { onBuild: () => void; onRive: () =
         </Menu>
         <Menu label="Assets">
           <DropdownMenuItem onClick={() => void createAsset("material")}>New material…</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void createAsset("shader")}>New shader…</DropdownMenuItem>
           <DropdownMenuItem onClick={() => void createAsset("lens")}>New lens…</DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={importing} onClick={() => fileInput.current?.click()}>

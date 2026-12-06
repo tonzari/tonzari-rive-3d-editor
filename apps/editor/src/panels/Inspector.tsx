@@ -6,20 +6,23 @@ import {
   CAMERA, CAMERA_CONTROL, type ComponentInstance, DEFAULT_LENS, type Entity, type EntityOrigin, type FieldDef, type LensDoc, MESH_RENDERER,
   type MaterialDoc,
   type ActionRule, CONDITION_OPS, type Condition, FIELD_PROPERTY_KIND, LENS_KEYS, PROPERTY_NAME, SCENE_INPUTS, type Vec3, actionRule,
-  cameraOptics, canBind, conditionKind, fovFromLens, isSceneInput, overrideKey, resolvedProps,
+  type ShaderProperty, type ShaderPropertyValue, cameraOptics, canBind, conditionKind, fovFromLens, isSceneInput, overrideKey,
+  resolvedProps, shaderInterface, shaderPropertyLabel, shaderPropertyValue,
 } from "@rive3d/core";
-import { ChevronDown, Plus, Radio, Trash2, Undo2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronDown, Code2, Copy, Plus, Radio, Trash2, Undo2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { showShader } from "@/lib/dock";
 import { type RiveView, showRiveNode, useRive } from "@/lib/rive";
 import { cn } from "@/lib/utils";
 import { RiveInspector } from "@/panels/RiveInspector";
 import {
-  ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, edit, loadLens, loadMaterial, removeComponent,
+  ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, copyToProject, edit, loadLens, loadMaterial, loadShader,
+  removeComponent,
   resolveAsset, revertAllOverrides, revertOverride, saveLens, saveMaterial, setActionRule, setComponentProp, setEntityField, setExposed,
   switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
@@ -532,22 +535,113 @@ function ActionRows({ label, rule, rive, suggested, scripted, onChange }: {
   );
 }
 
-/** Edits the material asset in place when it belongs to the project. */
-function MaterialEditor({ materialRef }: { materialRef: unknown }) {
+/** Number boxes for a vec2, vec3 or vec4. */
+function VecInput({ value, onChange }: { value: number[]; onChange: (value: number[]) => void }) {
+  return (
+    <div className="flex min-w-0 flex-1 gap-1.5">
+      {value.map((n, i) => (
+        <NumberInput key={i} label={"xyzw"[i]} value={n} onChange={(changed) => onChange(value.map((old, at) => (at === i ? changed : old)))} />
+      ))}
+    </div>
+  );
+}
+
+/** One property a shader declares, with the material's value for it. */
+function ShaderPropertyRow({ property, stored, editable, onChange }: {
+  property: ShaderProperty; stored: unknown; editable: boolean; onChange: (value: ShaderPropertyValue | undefined) => void;
+}) {
+  const value = shaderPropertyValue(property, stored);
+  const label = shaderPropertyLabel(property.name);
+  const changed = stored !== undefined && JSON.stringify(value) !== JSON.stringify(property.default);
+  let input: React.ReactNode;
+  if (!editable) {
+    input = (
+      <span className="tabular-nums">
+        {typeof value === "boolean" ? (value ? "On" : "Off") : property.type === "color" ? toHex(value as number[]).toUpperCase() : [value].flat().join(", ")}
+      </span>
+    );
+  } else if (property.type === "bool") {
+    input = <div className="flex-1"><Switch size="sm" checked={value as boolean} onCheckedChange={(on) => onChange(on)} /></div>;
+  } else if (property.type === "color") {
+    input = <ColorInput value={value as number[]} onChange={onChange} />;
+  } else if (property.type === "f32") {
+    const ranged = property.min !== undefined && property.max !== undefined;
+    const step = ranged ? (property.max! - property.min!) / 100 : 0.1;
+    input = (
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {ranged && (
+          <input
+            type="range"
+            aria-label={label}
+            className="h-1 min-w-0 flex-[2] cursor-pointer accent-primary"
+            min={property.min}
+            max={property.max}
+            step="any"
+            value={value as number}
+            onChange={(event) => onChange(Math.round(Number(event.target.value) * 1000) / 1000)}
+          />
+        )}
+        <NumberInput value={value as number} step={step} min={property.min} max={property.max} onChange={onChange} />
+      </div>
+    );
+  } else {
+    input = <VecInput value={value as number[]} onChange={onChange} />;
+  }
+  return (
+    <div className="flex min-h-[26px] items-center gap-2 px-2.5">
+      <span className={cn("w-[84px] shrink-0 truncate", changed ? "text-foreground" : "text-muted-foreground")} title={`${label}: material.${property.name} in the shader`}>
+        {label}
+      </span>
+      {input}
+      {editable && changed && (
+        <Button variant="ghost" size="icon-xs" aria-label={`Reset ${label}`} title="Back to the shader's default" onClick={() => onChange(undefined)}>
+          <Undo2 />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Edits the material asset in place when it belongs to the project. One from
+ * a package is shown as it is, with an offer to copy it into the project;
+ * `onReplace` then gives the renderer the copy.
+ */
+function MaterialEditor({ materialRef, onReplace }: { materialRef: unknown; onReplace: (guid: string) => void }) {
   const asset = resolveAsset(materialRef);
   const doc = useEditor((s) => (asset ? s.materials[asset.guid] : undefined));
+  const shader = resolveAsset(doc?.shader);
+  const source = useEditor((s) => (shader ? s.shaders[shader.guid] : undefined));
   useEffect(() => {
     if (asset) void loadMaterial(asset.guid);
   }, [asset]);
+  useEffect(() => {
+    if (shader) void loadShader(shader.guid);
+  }, [shader]);
+  const declared = useMemo(() => (source === undefined ? null : shaderInterface(source)), [source]);
   if (!asset || !doc) return null;
   const editable = asset.package === "project";
-  const shader = resolveAsset(doc.shader);
   const texture = resolveAsset(doc.texture);
   const update = (patch: Partial<MaterialDoc>) => void saveMaterial(asset.guid, { ...doc, ...patch });
+  const setProp = (name: string, value: ShaderPropertyValue | undefined) => {
+    const props = { ...doc.props };
+    if (value === undefined) delete props[name];
+    else props[name] = value;
+    update({ props });
+  };
+  const copy = async () => {
+    const guid = await copyToProject(asset.guid);
+    if (guid) onReplace(guid);
+  };
   return (
     <div className="mx-2.5 mt-1 rounded-sm border bg-background/40 py-1">
-      <div className="px-2.5 pb-0.5 text-[11px] text-muted-foreground">
-        Material: {asset.name}{!editable && " (from a package, read-only)"}
+      <div className="flex items-center gap-2 px-2.5 pb-0.5 text-[11px] text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate">Material: {asset.name}{!editable && " (from a package, read-only)"}</span>
+        {!editable && (
+          <Button variant="secondary" size="xs" title="Copy this material into the project and use the copy here, to change it" onClick={() => void copy()}>
+            <Copy /> Make editable
+          </Button>
+        )}
       </div>
       <Row label="Colour">
         {editable ? <ColorInput value={doc.color} onChange={(color) => update({ color })} /> : <span className="tabular-nums">{toHex(doc.color).toUpperCase()}</span>}
@@ -559,7 +653,18 @@ function MaterialEditor({ materialRef }: { materialRef: unknown }) {
             onChange={(guid) => update({ shader: guid || null })}
             options={[{ value: "", label: "Standard" }, ...assetsOfType("shader").map((a) => ({ value: a.guid, label: a.name }))]}
           />
-        ) : <span>{shader?.name ?? "Standard"}</span>}
+        ) : <span className="flex-1">{shader?.name ?? "Standard"}</span>}
+        {shader && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Open the shader ${shader.name}`}
+            title={shader.package === "project" ? "Edit the shader's code" : "See the shader's code"}
+            onClick={() => showShader(shader.guid, shader.name, asset.guid)}
+          >
+            <Code2 />
+          </Button>
+        )}
       </Row>
       <Row label="Texture">
         {editable ? (
@@ -570,6 +675,20 @@ function MaterialEditor({ materialRef }: { materialRef: unknown }) {
           />
         ) : <span>{texture?.name ?? "Model's own"}</span>}
       </Row>
+      {declared?.properties.map((property) => (
+        <ShaderPropertyRow
+          key={property.name}
+          property={property}
+          stored={doc.props[property.name]}
+          editable={editable}
+          onChange={(value) => setProp(property.name, value)}
+        />
+      ))}
+      {shader && declared && declared.properties.length === 0 && (
+        <div className="px-2.5 pt-0.5 text-[11px] text-muted-foreground">
+          This shader declares no properties. A line such as <code className="select-text">// @property scale: f32 = 1.0</code> in its code adds one.
+        </div>
+      )}
       {shader && <div className="px-2.5 pt-0.5 text-[11px] text-muted-foreground">Custom shaders show exactly only in Riv Render.</div>}
     </div>
   );
@@ -707,7 +826,7 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
         </Row>
       )}
       {isCamera && <LensEditor lensRef={props.lens} />}
-      {component.type === MESH_RENDERER && <MaterialEditor materialRef={props.material} />}
+      {component.type === MESH_RENDERER && <MaterialEditor materialRef={props.material} onReplace={(guid) => setComponentProp(entity.id, component.type, "material", guid)} />}
     </Section>
   );
 }

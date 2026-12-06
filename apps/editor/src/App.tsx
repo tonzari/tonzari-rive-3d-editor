@@ -1,6 +1,6 @@
-import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
-import { Play, Square } from "lucide-react";
-import { useEffect, useState } from "react";
+import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from "dockview-react";
+import { Play, Square, X } from "lucide-react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BuildDialog } from "@/BuildDialog";
 import { RiveDialog } from "@/RiveDialog";
@@ -19,7 +19,43 @@ import {
   useEditor,
 } from "@/store/editor";
 
+// Monaco comes with it, so it is fetched when the first shader is opened.
+const ShaderPanel = lazy(() => import("@/panels/ShaderPanel"));
+
+/** The tab of a panel that comes and goes, such as a shader's: its title and a close button. */
+function ClosableTab({ api }: IDockviewPanelHeaderProps) {
+  const [title, setTitle] = useState(api.title ?? "");
+  useEffect(() => {
+    const listening = api.onDidTitleChange((event) => setTitle(event.title));
+    return () => listening.dispose();
+  }, [api]);
+  const close = () => {
+    if (!title.endsWith("•") || window.confirm(`Close ${title.replace(/ •$/, "")} without saving its changes?`)) api.close();
+  };
+  return (
+    <div className="flex h-full items-center gap-1.5">
+      <span>{title}</span>
+      <button
+        type="button"
+        aria-label={`Close ${title}`}
+        className="grid size-4 place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => { event.stopPropagation(); close(); }}
+      >
+        <X className="size-3" />
+      </button>
+    </div>
+  );
+}
+
+const tabs = { closable: ClosableTab };
+
 const panels: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
+  shader: (props) => (
+    <Suspense fallback={<div className="grid h-full place-items-center text-muted-foreground">Loading the code editor…</div>}>
+      <ShaderPanel {...props} />
+    </Suspense>
+  ),
   hierarchy: () => <Hierarchy />,
   rive: () => <RivePanel />,
   scene: () => <SceneView />,
@@ -95,7 +131,7 @@ function useShortcuts(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
-      if (target.closest("input, textarea, select, [contenteditable]")) return;
+      if (target.closest("input, textarea, select, [contenteditable], [data-shader-editor]")) return;
       // Keys typed into the playing riv are the riv's, not editor shortcuts.
       if (target.closest("[data-riv-input]") && usePreview.getState().playing && !event.metaKey && !event.ctrlKey) return;
       const mod = event.metaKey || event.ctrlKey;
@@ -143,7 +179,7 @@ export function App() {
     <div className="flex h-full flex-col">
       <Toolbar />
       <div className="min-h-0 flex-1">
-        <DockviewReact className="dockview-theme-rive3d" components={panels} onReady={layout} />
+        <DockviewReact className="dockview-theme-rive3d" components={panels} tabComponents={tabs} onReady={layout} />
       </div>
     </div>
   );

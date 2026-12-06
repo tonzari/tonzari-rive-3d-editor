@@ -19,7 +19,7 @@ import { importFiles } from "@/lib/create";
 import { cn } from "@/lib/utils";
 import { AssetInfo, TYPE_HINTS, TYPE_ICONS } from "@/panels/AssetInfo";
 import {
-  ASSET_DRAG_TYPE, applyAsset, browsePackage, buildList, deleteAsset, duplicateAsset, logMessage, renameAsset, setBuildList,
+  ASSET_DRAG_TYPE, applyAsset, browsePackage, buildList, copyToProject, deleteAsset, duplicateAsset, logMessage, renameAsset, setBuildList,
   setProject, switchTo, useEditor,
 } from "@/store/editor";
 
@@ -60,7 +60,8 @@ function AssetTile({ asset, picked, onPick }: { asset: AssetRecord; picked: bool
       <span className="text-[10px] text-muted-foreground">{asset.type}</span>
     </button>
   );
-  if (!editable && asset.type !== "scene") return tile;
+  const copyable = asset.package !== "project" && (asset.type === "material" || asset.type === "shader");
+  if (!editable && asset.type !== "scene" && asset.type !== "shader" && !copyable) return tile;
 
   const list = buildList();
   const rename = () => {
@@ -77,6 +78,8 @@ function AssetTile({ asset, picked, onPick }: { asset: AssetRecord; picked: bool
       <ContextMenuTrigger render={tile} />
       <ContextMenuContent>
         {asset.type === "scene" && <ContextMenuItem onClick={() => void switchTo(asset.guid)}>Open</ContextMenuItem>}
+        {asset.type === "shader" && <ContextMenuItem onClick={() => void applyAsset(asset.guid)}>{editable ? "Edit code" : "View code"}</ContextMenuItem>}
+        {copyable && <ContextMenuItem onClick={() => void copyToProject(asset.guid).then((guid) => guid && browsePackage("project"))}>Copy to project</ContextMenuItem>}
         {asset.type === "prefab" && editable && <ContextMenuItem onClick={() => void switchTo(asset.guid)}>Edit prefab</ContextMenuItem>}
         {asset.type === "scene" && (order === 0
           ? <ContextMenuItem onClick={() => void setBuildList([...list, asset.guid])}>Add to the build</ContextMenuItem>

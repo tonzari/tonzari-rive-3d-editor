@@ -266,6 +266,11 @@ export const MaterialDoc = z.object({
   color: Vec3.default([1, 1, 1]),
   /** Guid of a base colour texture, multiplied by `color`. Replaces the model's own. */
   texture: z.string().nullable().default(null),
+  /**
+   * Values for the properties its shader declares, by name. One that is
+   * absent has the shader's default.
+   */
+  props: z.record(z.union([z.number(), z.boolean(), z.array(z.number())])).default({}),
 });
 export type MaterialDoc = z.infer<typeof MaterialDoc>;
 
@@ -484,3 +489,4 @@ export function expandScene(scene: SceneDoc, sources: ExpandSources): ExpandedSc
 }
 
 export * from "./outline.ts";
+export * from "./shader.ts";
