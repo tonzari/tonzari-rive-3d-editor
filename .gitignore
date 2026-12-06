@@ -2,5 +2,6 @@ node_modules/
 dist/
 .rive3d/
 build/
+Build/
 *.log
 .DS_Store
