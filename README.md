@@ -16,5 +16,5 @@ pnpm install
 pnpm dev
 ```
 
-Open http://localhost:5173. The first time, it loads the demo project in `examples/demo-project`.
+Open http://localhost:5310. The first time, it loads the demo project in `examples/demo-project`.
 

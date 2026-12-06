@@ -19,7 +19,7 @@ import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writ
 import { RiveSession } from "./rive.ts";
 import { emptyTestPage, testPage } from "./testPage.ts";
 
-const PORT = Number(process.env.PORT ?? 5174);
+const PORT = Number(process.env.PORT ?? 5311);
 
 // The projects opened lately, newest first, kept outside any of them so the
 // editor can offer them and start in the last one.
