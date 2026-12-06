@@ -5,19 +5,22 @@
 import {
   CAMERA, CAMERA_CONTROL, type ComponentInstance, DEFAULT_LENS, type Entity, type EntityOrigin, type FieldDef, type LensDoc, MESH_RENDERER,
   type MaterialDoc,
-  LENS_KEYS, type Vec3, cameraOptics, fovFromLens, overrideKey, resolvedProps,
+  type ActionRule, CONDITION_OPS, type Condition, FIELD_PROPERTY_KIND, LENS_KEYS, PROPERTY_NAME, SCENE_INPUTS, type Vec3, actionRule,
+  cameraOptics, canBind, conditionKind, fovFromLens, isSceneInput, overrideKey, resolvedProps,
 } from "@rive3d/core";
-import { ChevronDown, Plus, Radio, Trash2, Undo2 } from "lucide-react";
+import { ChevronDown, Plus, Radio, Trash2, Undo2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { type RiveView, showRiveNode, useRive } from "@/lib/rive";
 import { cn } from "@/lib/utils";
+import { RiveInspector } from "@/panels/RiveInspector";
 import {
   ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, edit, loadLens, loadMaterial, removeComponent,
-  resolveAsset, revertAllOverrides, revertOverride, saveLens, saveMaterial, setComponentProp, setEntityField, setExposed,
+  resolveAsset, revertAllOverrides, revertOverride, saveLens, saveMaterial, setActionRule, setComponentProp, setEntityField, setExposed,
   switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
 
@@ -187,7 +190,7 @@ function FieldInput({ field, value, onChange }: { field: FieldDef; value: unknow
     case "entity":
       return <EntityInput value={value} onChange={onChange} />;
     case "trigger":
-      return <span className="flex-1 text-[11px] text-muted-foreground">An action for the app to call</span>;
+      return null; // An action has a cause instead of a value; see `CauseInput`.
   }
 }
 
@@ -205,7 +208,7 @@ function EntityInput({ value, onChange }: { value: unknown; onChange: (value: st
 }
 
 /** The kinds of field an app can drive through the riv's view model. */
-const EXPOSABLE = new Set<FieldDef["type"]>(["number", "boolean", "color", "select", "trigger"]);
+const EXPOSABLE = new Set<FieldDef["type"]>(["number", "boolean", "color", "select"]);
 
 const propertyName = (entity: string, field: string) => {
   const words = `${entity} ${field}`.replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
@@ -213,19 +216,36 @@ const propertyName = (entity: string, field: string) => {
   return /^[A-Za-z_]/.test(name) ? name : `p${name}`;
 };
 
-/** The name of the view model property behind an exposed field. */
-function ExposedName({ name, onChange }: { name: string; onChange?: (name: string) => void }) {
-  const valid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== "scene";
+/**
+ * The view model property behind an exposed field. A new name becomes a
+ * property the next push adds to the Rive file. The name of one that was
+ * made in Rive, or the path to one in a nested view model, connects the
+ * field to it instead: the list offers those the field can take.
+ */
+function ExposedName({ name, type, rive, onChange }: { name: string; type: FieldDef["type"]; rive: RiveView; onChange?: (name: string) => void }) {
+  const found = rive.byPath.get(name);
+  const inRive = found?.origin === "rive";
+  const problem = name === "scene" ? "\"scene\" is the property that names the current scene"
+    : inRive ? (canBind(type, found.kind) ? null : `It is a ${found.kind} in the Rive file, which cannot drive this field`)
+    : name.includes("/") ? "Nothing in the Rive file is at this path"
+    : PROPERTY_NAME.test(name) ? null : "A new name takes letters, digits and _ only, and does not start with a digit";
+  const status = problem ? null
+    : inRive ? { text: "Rive", title: "Made in the Rive editor. The field follows it; its value is the Rive file's." }
+    : found ? null
+    : rive.roots.length > 0 ? { text: "new", title: "Not in the Rive file yet. The next push adds it." } : null;
+  const own = FIELD_PROPERTY_KIND[type];
+  const options = [...rive.byPath.values()].filter((p) => p.path !== "scene" && p.path !== name && canBind(type, p.kind) && (p.origin === "rive" || p.kind === own));
   return (
-    <div className="flex min-h-[24px] items-center gap-2 pr-2.5 pl-[102px]">
-      <Radio className="size-3 shrink-0 text-emerald-400" />
+    <div className="flex min-h-[24px] items-center gap-1.5 pr-2.5 pl-[102px]">
+      <Radio className={cn("size-3 shrink-0", problem ? "text-destructive" : "text-emerald-400")} />
       {onChange ? (
         <input
-          className={cn(inputClass, "font-mono", !valid && "border-destructive")}
+          className={cn(inputClass, "font-mono", problem && "border-destructive")}
           defaultValue={name}
           key={name}
           aria-label="Property name"
-          title={valid ? "The app sets this property of the riv's view model to drive the field" : "Letters, digits and _ only, not starting with a digit, and not \"scene\""}
+          aria-invalid={problem !== null}
+          title={problem ?? (inRive ? "The property of the Rive file that drives the field" : "The app sets this property of the riv's view model to drive the field")}
           onKeyDown={(event) => {
             event.stopPropagation();
             if (event.key === "Enter") event.currentTarget.blur();
@@ -235,7 +255,279 @@ function ExposedName({ name, onChange }: { name: string; onChange?: (name: strin
             if (next && next !== name) onChange(next);
           }}
         />
-      ) : <span className="font-mono text-[11px] text-muted-foreground select-text" title="Exposed by the prefab">{name}</span>}
+      ) : <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground select-text" title="Exposed by the prefab">{name}</span>}
+      {status && (
+        <button
+          type="button"
+          className={cn("shrink-0 rounded-sm px-1 text-[10px]", inRive ? "cursor-pointer bg-emerald-400/15 text-emerald-300 hover:bg-emerald-400/25" : "bg-muted text-muted-foreground")}
+          title={status.title + (inRive ? " Click to see it in the Rive panel." : "")}
+          onClick={() => inRive && showRiveNode(found.node)}
+        >
+          {status.text}
+        </button>
+      )}
+      {onChange && options.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Pick a property of the Rive file" title="Connect to a property that is already in the Rive file" />}>
+            <ChevronDown />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-h-[60vh] w-64">
+            {options.map((option) => (
+              <DropdownMenuItem key={option.path} onClick={() => onChange(option.path)} className="gap-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{option.path}</span>
+                <span className="shrink-0 text-[10px] text-muted-foreground">{option.kind}{option.origin === "rive" ? " · Rive" : ""}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  );
+}
+
+const NEW_TRIGGER = "+";
+const pathWords = (path: string) => path.split("/").join(" › ");
+
+/** A cause that is a view model property, said as a clause. */
+function causeWords(cause: string, rive: RiveView): string {
+  const found = rive.byPath.get(cause);
+  return found?.origin === "rive" ? `${pathWords(cause)} ${found.kind === "boolean" ? "turns true" : "fires"}` : `the app fires ${cause}`;
+}
+
+/**
+ * What causes an action: input to the scene, a property of the Rive file,
+ * or a trigger the app fires. Each option is a clause, so that a row
+ * labelled "When" reads as the start of a sentence.
+ */
+function CauseInput({ cause, rive, suggested, onChange }: {
+  cause: string | undefined; rive: RiveView; suggested: string; onChange: (cause: string | null) => void;
+}) {
+  const found = cause === undefined ? undefined : rive.byPath.get(cause);
+  // A trigger the scenes themselves fire tells of something; it is not for the app to fire.
+  const emitted = new Set(rive.connections.emissions.map((e) => e.event));
+  const properties = [...rive.byPath.values()].filter((p) => p.path !== "scene" && !emitted.has(p.path) && canBind("trigger", p.kind));
+  const fromRive = properties.filter((p) => p.origin === "rive");
+  const fromApp = properties.filter((p) => p.origin === "scene").map((p) => p.path);
+  // A trigger named here that no push has added to the Rive file yet.
+  const fresh = cause !== undefined && !isSceneInput(cause) && !found && PROPERTY_NAME.test(cause);
+  if (fresh) fromApp.push(cause);
+  const clause = (path: string, kind: string | undefined) => `${pathWords(path)} ${kind === "boolean" ? "turns true" : "fires"}`;
+  const known = cause === undefined || SCENE_INPUTS.some((i) => i.id === cause) || fresh || (found !== undefined && canBind("trigger", found.kind));
+  return (
+    <>
+      <select
+        className={cn(inputClass, "cursor-pointer pr-0", !known && "border-destructive", cause === undefined && "text-muted-foreground")}
+        aria-label="What causes it"
+        title={known ? undefined : found ? `${cause} is a ${found.kind} in the Rive file, which cannot cause an action` : `${cause} is not in the Rive file`}
+        value={cause ?? ""}
+        onChange={(event) => {
+          const next = event.target.value;
+          if (next !== NEW_TRIGGER) return onChange(next || null);
+          const name = window.prompt("Name of the trigger. The app around the riv fires it to cause this.", suggested)?.trim();
+          if (!name) return;
+          if (!PROPERTY_NAME.test(name) || name === "scene") window.alert("A trigger's name takes letters, digits and _ only, does not start with a digit, and is not \"scene\".");
+          else onChange(name);
+        }}
+      >
+        <option value="">nothing yet</option>
+        {!known && <option value={cause}>{pathWords(cause!)} (missing)</option>}
+        <optgroup label="In the scene">
+          {SCENE_INPUTS.map((input) => <option key={input.id} value={input.id}>{input.label}</option>)}
+        </optgroup>
+        {fromRive.length > 0 && (
+          <optgroup label="From the Rive file">
+            {fromRive.map((p) => <option key={p.path} value={p.path}>{clause(p.path, p.kind)}</option>)}
+          </optgroup>
+        )}
+        <optgroup label="From the app">
+          {fromApp.map((name) => <option key={name} value={name}>the app fires {name}</option>)}
+          <option value={NEW_TRIGGER}>a new trigger the app fires…</option>
+        </optgroup>
+      </select>
+      {found?.origin === "rive" && known && (
+        <button
+          type="button"
+          className="shrink-0 cursor-pointer rounded-sm bg-emerald-400/15 px-1 text-[10px] text-emerald-300 hover:bg-emerald-400/25"
+          title="Made in the Rive editor. Click to see it in the Rive panel."
+          onClick={() => showRiveNode(found.node)}
+        >
+          Rive
+        </button>
+      )}
+    </>
+  );
+}
+
+const OP_WORDS: Record<Condition["op"], string> = {
+  is: "is", isNot: "is not", below: "is below", atMost: "is at most", above: "is above", atLeast: "is at least",
+};
+const HELD_KEYS = SCENE_INPUTS.filter((input) => "key" in input);
+
+/** A condition said in words, for where it cannot be changed. */
+function conditionWords(condition: Condition): string {
+  const key = HELD_KEYS.find((k) => k.id === condition.subject);
+  if (key) return `${key.name} is ${condition.value === false ? "not " : ""}held`;
+  return `${pathWords(condition.subject)} ${OP_WORDS[condition.op]} ${typeof condition.value === "string" ? `“${condition.value}”` : condition.value}`;
+}
+
+/**
+ * Something that has to hold for an action to run: what is looked at, and
+ * on the line below what it has to be. `condition` is undefined for the
+ * one being added, which has nothing chosen yet.
+ */
+function ConditionInput({ condition, rive, onChange, onRemove }: {
+  condition: Condition | undefined; rive: RiveView; onChange: (condition: Condition) => void; onRemove: () => void;
+}) {
+  const key = HELD_KEYS.find((k) => k.id === condition?.subject);
+  const found = condition ? rive.byPath.get(condition.subject) : undefined;
+  const kind = key ? "key" : found?.kind ?? (condition ? conditionKind(condition.value) : "boolean");
+  const options = [...rive.byPath.values()].filter((p) => p.path !== "scene" && CONDITION_OPS[p.kind] !== undefined);
+  const missing = condition !== undefined && !key && (!found || CONDITION_OPS[found.kind] === undefined);
+  const start = (subject: string): Condition => {
+    const next = rive.byPath.get(subject)?.kind;
+    return { subject, op: next === "number" ? "atLeast" : "is", value: next === "number" ? 0 : next === "string" || next === "enum" ? "" : true };
+  };
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-1 py-0.5">
+      <div className="flex items-center gap-1">
+        <select
+          className={cn(inputClass, "cursor-pointer pr-0", missing && "border-destructive", !condition && "text-muted-foreground")}
+          aria-label="What has to hold"
+          title={missing ? `${condition.subject} is not in the Rive file, or is nothing that can be compared` : undefined}
+          value={condition?.subject ?? ""}
+          onChange={(event) => event.target.value && onChange(start(event.target.value))}
+        >
+          {!condition && <option value="">choose…</option>}
+          {missing && <option value={condition.subject}>{pathWords(condition.subject)} (missing)</option>}
+          <optgroup label="In the scene">
+            {HELD_KEYS.map((k) => <option key={k.id} value={k.id}>{k.name} key</option>)}
+          </optgroup>
+          {(["rive", "scene"] as const).map((origin) => options.some((p) => p.origin === origin) && (
+            <optgroup key={origin} label={origin === "rive" ? "From the Rive file" : "From this project"}>
+              {options.filter((p) => p.origin === origin).map((p) => <option key={p.path} value={p.path}>{pathWords(p.path)}</option>)}
+            </optgroup>
+          ))}
+        </select>
+        <Button variant="ghost" size="icon-xs" aria-label="Remove this condition" title="Remove this condition" onClick={onRemove}><X /></Button>
+      </div>
+      {condition && (kind === "boolean" || kind === "key" ? (
+        <select
+          className={cn(inputClass, "cursor-pointer pr-0")}
+          aria-label="What it has to be"
+          value={condition.value === false ? "false" : "true"}
+          onChange={(event) => onChange({ ...condition, op: "is", value: event.target.value === "true" })}
+        >
+          <option value="true">{kind === "key" ? "is held" : "is true"}</option>
+          <option value="false">{kind === "key" ? "is not held" : "is false"}</option>
+        </select>
+      ) : (
+        <div className="flex items-center gap-1">
+          <select
+            className={cn(inputClass, "w-[92px] shrink-0 cursor-pointer pr-0")}
+            aria-label="How it is compared"
+            value={condition.op}
+            onChange={(event) => onChange({ ...condition, op: event.target.value as Condition["op"] })}
+          >
+            {(CONDITION_OPS[kind as "number"] ?? ["is", "isNot"]).map((op) => <option key={op} value={op}>{OP_WORDS[op]}</option>)}
+          </select>
+          {kind === "number"
+            ? <NumberInput value={Number(condition.value) || 0} step={1} onChange={(value) => onChange({ ...condition, value })} />
+            : (
+              <input
+                className={inputClass}
+                aria-label="Text to compare with"
+                defaultValue={String(condition.value)}
+                key={String(condition.value)}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.key === "Enter") event.currentTarget.blur();
+                }}
+                onBlur={(event) => event.target.value !== condition.value && onChange({ ...condition, value: event.target.value })}
+              />
+            )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const addClass = "cursor-pointer rounded-sm px-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground";
+
+/**
+ * When an action runs, as rows that read as a sentence: the action's label,
+ * as "When", with what causes it; "or" with each further cause; "Only if"
+ * and "and" with what has to hold then.
+ */
+function ActionRows({ label, rule, rive, suggested, scripted, onChange }: {
+  label: string; rule: ActionRule; rive: RiveView; suggested: string; scripted: boolean; onChange?: (rule: ActionRule) => void;
+}) {
+  const [addingCause, setAddingCause] = useState(false);
+  const [addingCondition, setAddingCondition] = useState(false);
+  if (!scripted) {
+    return <Row label={label}><span className="flex-1 text-[11px] text-muted-foreground">An action, but the component has no script to run it</span></Row>;
+  }
+  if (!onChange) {
+    const causes = rule.when.map((cause) => SCENE_INPUTS.find((i) => i.id === cause)?.label ?? causeWords(cause, rive));
+    return (
+      <Row label={label}>
+        <span className="min-w-0 flex-1 py-1 text-[11px] text-muted-foreground" title="Set by the prefab">
+          {causes.join(", or ") || "nothing yet"}{rule.onlyIf.length > 0 && `, only if ${rule.onlyIf.map(conditionWords).join(" and ")}`}
+        </span>
+      </Row>
+    );
+  }
+  const causes: Array<string | undefined> = [...rule.when, ...(addingCause || rule.when.length === 0 ? [undefined] : [])];
+  const conditions: Array<Condition | undefined> = [...rule.onlyIf, ...(addingCondition ? [undefined] : [])];
+  const without = <T,>(list: T[], at: number) => list.filter((_, i) => i !== at);
+  const replaced = <T,>(list: T[], at: number, item: T) => (at < list.length ? list.map((old, i) => (i === at ? item : old)) : [...list, item]);
+  return (
+    <div>
+      {causes.map((cause, i) => (
+        <Row key={i} label={i === 0 ? label : "or"}>
+          <CauseInput
+            cause={cause} rive={rive} suggested={suggested}
+            onChange={(next) => {
+              setAddingCause(false);
+              // The same cause twice says nothing more.
+              if (next === null || rule.when.some((other, j) => other === next && j !== i)) onChange({ ...rule, when: without(rule.when, i) });
+              else onChange({ ...rule, when: replaced(rule.when, i, next) });
+            }}
+          />
+          {causes.length > 1 && (
+            <Button
+              variant="ghost" size="icon-xs" aria-label="Remove this cause" title="Remove this cause"
+              onClick={() => (i < rule.when.length ? onChange({ ...rule, when: without(rule.when, i) }) : setAddingCause(false))}
+            >
+              <X />
+            </Button>
+          )}
+        </Row>
+      ))}
+      {rule.when.length > 0 && (!addingCause || (rule.onlyIf.length === 0 && !addingCondition)) && (
+        <div className="flex gap-1 pb-0.5 pl-[98px]">
+          {!addingCause && <button type="button" className={addClass} title="Add another cause: any one of them runs it" onClick={() => setAddingCause(true)}>+ or</button>}
+          {rule.onlyIf.length === 0 && !addingCondition && (
+            <button type="button" className={addClass} title="Add a condition: it has to hold at that moment, or nothing happens" onClick={() => setAddingCondition(true)}>+ only if</button>
+          )}
+        </div>
+      )}
+      {conditions.map((condition, i) => (
+        <Row key={i} label={i === 0 ? "Only if" : "and"}>
+          <ConditionInput
+            condition={condition} rive={rive}
+            onChange={(next) => {
+              setAddingCondition(false);
+              onChange({ ...rule, onlyIf: replaced(rule.onlyIf, i, next) });
+            }}
+            onRemove={() => (i < rule.onlyIf.length ? onChange({ ...rule, onlyIf: without(rule.onlyIf, i) }) : setAddingCondition(false))}
+          />
+        </Row>
+      ))}
+      {rule.onlyIf.length > 0 && !addingCondition && (
+        <div className="flex gap-1 pb-0.5 pl-[98px]">
+          <button type="button" className={addClass} title="Add another condition: all of them have to hold" onClick={() => setAddingCondition(true)}>+ and</button>
+        </div>
+      )}
     </div>
   );
 }
@@ -321,6 +613,7 @@ function LensEditor({ lensRef }: { lensRef: unknown }) {
 }
 
 function ComponentSection({ entity, component, origin }: { entity: Entity; component: ComponentInstance; origin?: EntityOrigin }) {
+  const rive = useRive();
   const def = componentDef(component.type);
   const props = resolvedProps(def, component);
   // The document's own to remove and expose, rather than brought by a prefab.
@@ -352,6 +645,15 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
         const label = field.label ?? field.key;
         const overridden = origin?.overridden.has(overrideKey(component.type, field.key));
         const exposed = component.exposed?.[field.key];
+        if (field.type === "trigger") {
+          return (
+            <ActionRows
+              key={field.key} label={label} rule={actionRule(component, field.key)} rive={rive} scripted={def.script !== undefined}
+              suggested={propertyName(entity.name, field.key)}
+              onChange={own ? (rule) => setActionRule(entity.id, component.type, field.key, rule) : undefined}
+            />
+          );
+        }
         return (
           <div key={field.key}>
             <Row label={label} onRevert={overridden ? () => revertOverride(entity.id, component.type, field.key) : undefined}>
@@ -382,13 +684,22 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
               )}
             </Row>
             {exposed !== undefined && (
-              <ExposedName name={exposed} onChange={own ? (name) => setExposed(entity.id, component.type, field.key, name) : undefined} />
+              <ExposedName name={exposed} type={field.type} rive={rive} onChange={own ? (name) => setExposed(entity.id, component.type, field.key, name) : undefined} />
             )}
           </div>
         );
       })}
       {def && def.events.length > 0 && (
-        <Row label="Events"><span className="font-mono text-[11px] text-muted-foreground select-text">{def.events.join(", ")}</span></Row>
+        <Row label="Events">
+          <span className="flex min-w-0 flex-1 flex-wrap gap-x-2 font-mono text-[11px] text-muted-foreground">
+            {def.events.map((event) => {
+              const node = rive.byPath.get(event)?.node ?? (rive.nodes.has(`pending:${event}`) ? `pending:${event}` : undefined);
+              return node && def.script
+                ? <button key={event} type="button" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-foreground" title="A trigger of the riv's view model, fired by the script. Click to see what uses it in the Rive file." onClick={() => showRiveNode(node)}>{event}</button>
+                : <span key={event} className="select-text">{event}</span>;
+            })}
+          </span>
+        </Row>
       )}
       {isCamera && (
         <Row label="Field of view">
@@ -462,6 +773,12 @@ function SceneSettings() {
 }
 
 export function Inspector() {
+  const riveSelected = useEditor((s) => s.riveSelected);
+  if (riveSelected) return <RiveInspector id={riveSelected} />;
+  return <EntityInspector />;
+}
+
+function EntityInspector() {
   const entity = useEditor((s) => s.view?.entities.find((e) => e.id === s.selectedId));
   const origin = useEditor((s) => (s.selectedId ? s.origins.get(s.selectedId) : undefined));
   if (!entity) return <div className="h-full overflow-auto"><SceneSettings /></div>;

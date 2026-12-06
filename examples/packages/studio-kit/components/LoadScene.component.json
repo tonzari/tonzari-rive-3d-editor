@@ -1,0 +1,11 @@
+{
+  "name": "LoadScene",
+  "displayName": "Load Scene",
+  "description": "Moves the riv to another scene of the build when something happens: a click, a key, a button made in Rive, or a trigger the app fires.",
+  "script": "LoadScene.as",
+  "events": ["sceneLeft"],
+  "fields": [
+    { "key": "load", "label": "When", "type": "trigger" },
+    { "key": "to", "label": "Load", "type": "asset", "assetType": "scene", "default": null }
+  ]
+}

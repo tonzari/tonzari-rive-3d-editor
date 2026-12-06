@@ -168,6 +168,8 @@ export function patchMarkup(base: RmlElement | null, input: MarkupInput): { root
   for (const property of input.properties) {
     const kind = VM_TAGS[property.kind];
     let declared = propertyNamed(property.name);
+    // One of the same name that was made in Rive is used as it is, and stays Rive's.
+    const mine = !declared || input.previouslyOwned.includes(property.name);
     if (declared && declared.tag !== `ViewModelProperty${kind}`) {
       if (!input.previouslyOwned.includes(property.name)) {
         warnings.push(`"${property.name}" is already a property of another kind in the Rive file, so the scene's ${property.kind} of that name is not connected`);
@@ -181,14 +183,15 @@ export function patchMarkup(base: RmlElement | null, input: MarkupInput): { root
       if (childElements(vm).some(isProperty)) insertAfterLast(vm, declared, isProperty);
       else vm.children.unshift(declared);
     }
-    owned.push(property.name);
+    if (mine) owned.push(property.name);
     const id = declared.attrs.get("id")!;
     let value = childElements(instance).find((e) => e.attrs.get("viewModelPropertyId") === id);
+    const valued = value !== undefined;
     if (!value) {
       value = el(`ViewModelInstance${kind}`, { propertyValue: property.value === undefined ? undefined : "", viewModelPropertyId: id, id: nextId() });
       instance.children.push(value);
     }
-    if (property.value !== undefined) {
+    if (property.value !== undefined && (mine || !valued)) {
       const text = Array.isArray(property.value) ? `FF${property.value.slice(0, 3).map(hex).join("")}` : String(property.value);
       value.attrs.set("propertyValue", escapeAttr(text));
     }

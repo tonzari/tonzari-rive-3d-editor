@@ -8,12 +8,12 @@
 // entity that exists only in the view is recorded on its instance as an
 // override.
 import {
-  type AssetRecord, type AssetType, CAMERA, type ComponentDef, type Entity, type EntityOrigin, LENS_KEYS, LensDoc,
+  type ActionRule, type AssetRecord, type AssetType, CAMERA, type ComponentDef, type Entity, type EntityOrigin, LENS_KEYS, LensDoc,
   MESH_RENDERER, MaterialDoc, PrefabDoc, type PrefabOverride, SceneDoc, type Transform, type Vec3, expandScene,
   prefabInstance, remapEntityRefs,
 } from "@rive3d/core";
 import { create } from "zustand";
-import { type ProjectPayload, api } from "@/lib/api";
+import { type ProjectPayload, type RiveOutlinePayload, api } from "@/lib/api";
 import { pushScene } from "@/lib/preview";
 
 export type GizmoMode = "translate" | "rotate" | "scale";
@@ -41,6 +41,10 @@ interface EditorState {
   /** Where each entity of `view` that came from a prefab came from. */
   origins: Map<string, EntityOrigin>;
   selectedId: string | null;
+  /** What the project's Rive file holds, as of the last pull; see `loadRive`. */
+  rive: RiveOutlinePayload | null;
+  /** The node of the Rive outline that is selected instead of an entity. */
+  riveSelected: string | null;
   dirty: boolean;
   gizmo: GizmoMode;
   /** The scene view flies with the right mouse button held, where it would pan. */
@@ -62,7 +66,7 @@ let lastEditTime = 0;
 
 export const useEditor = create<EditorState>(() => ({
   project: null, assetIndex: new Map(), materials: {}, lenses: {}, prefabs: {}, sceneGuid: null, docType: "scene",
-  scene: null, view: null, origins: new Map(), selectedId: null,
+  scene: null, view: null, origins: new Map(), selectedId: null, rive: null, riveSelected: null,
   dirty: false, gizmo: "translate", fly: localStorage.getItem(FLY_KEY) === "1", past: [], future: [], log: [], error: null,
   browsing: "project", importing: false,
 }));
@@ -88,6 +92,22 @@ function indexAssets(project: ProjectPayload): Map<string, AssetRecord> {
 export function setProject(project: ProjectPayload): void {
   set({ project, assetIndex: indexAssets(project) });
   void loadPrefabs();
+  void loadRive();
+}
+
+/**
+ * Reads what the project's Rive folder holds, and what the saved scenes
+ * connect to it. Called whenever either may have changed: a project is
+ * opened, a scene is saved, the folder is pulled or pushed.
+ */
+export async function loadRive(): Promise<void> {
+  try {
+    const rive = await api.riveOutline();
+    set({ rive });
+    if (rive.problem) logMessage("warning", `The Rive file could not be read: ${rive.problem}`);
+  } catch (error) {
+    logMessage("warning", `The Rive file could not be read: ${(error as Error).message}`);
+  }
 }
 
 /** Reads every prefab of the project again, as after one was saved or added. */
@@ -224,6 +244,7 @@ export async function saveScene(): Promise<void> {
     }
     set({ dirty: false });
     logMessage("info", `Saved ${name}`);
+    void loadRive();
   } catch (error) {
     logMessage("error", `Save failed: ${(error as Error).message}`);
   }
@@ -269,7 +290,10 @@ export function redo(): void {
   push(next);
 }
 
-export const select = (id: string | null) => set({ selectedId: id });
+/** Selects an entity. A selection in the Rive outline gives way to it. */
+export const select = (id: string | null) => set(id === null ? { selectedId: null } : { selectedId: id, riveSelected: null });
+/** Selects a node of the Rive outline, which the inspector then describes. */
+export const selectRive = (id: string | null) => set(id === null ? { riveSelected: null } : { riveSelected: id, selectedId: null });
 
 // Undo, redo or opening a scene can take the selected entity away.
 useEditor.subscribe(() => {
@@ -488,6 +512,25 @@ export function setExposed(id: string, type: string, field: string, property: st
     if (Object.keys(exposed).length > 0) component.exposed = exposed;
     else delete component.exposed;
   }, `${id}:${type}.${field}:exposed`);
+}
+
+/** Says when an action of a component runs. A rule with no causes and no conditions is dropped. */
+export function setActionRule(id: string, type: string, field: string, rule: ActionRule): void {
+  edit((scene) => {
+    const component = scene.entities.find((e) => e.id === id)?.components.find((c) => c.type === type);
+    if (!component) return;
+    const actions = { ...component.actions };
+    if (rule.when.length === 0 && rule.onlyIf.length === 0) delete actions[field];
+    else actions[field] = rule;
+    if (Object.keys(actions).length > 0) component.actions = actions;
+    else delete component.actions;
+    // Where the one cause of an action was kept before it could have several.
+    if (component.exposed && field in component.exposed) {
+      const { [field]: _, ...rest } = component.exposed;
+      if (Object.keys(rest).length > 0) component.exposed = rest;
+      else delete component.exposed;
+    }
+  }, `${id}:${type}.${field}:action`);
 }
 
 // -------------------------------------------------------------- prefabs

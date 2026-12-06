@@ -1,5 +1,5 @@
 // Calls to the local server.
-import type { AssetRecord, ComponentDef, ProjectManifest } from "@rive3d/core";
+import type { AssetRecord, ComponentDef, ProjectManifest, RiveOutline, SceneConnections } from "@rive3d/core";
 
 export interface PackageInfo {
   name: string;
@@ -60,6 +60,18 @@ export interface RiveStatus {
   linked: { projectId: number; fileId: number } | null;
   /** Where a new file can be made; listed only while there is no link. */
   projects: Array<{ id: number; name: string }>;
+}
+
+export interface RiveOutlinePayload {
+  /** What the project's Rive folder holds; null before the first push or pull. */
+  outline: RiveOutline | null;
+  /** Why the markup could not be read, when it could not. */
+  problem: string | null;
+  /** What the saved scenes of the build list connect to the view model. */
+  connections: SceneConnections;
+  linked: { projectId: number; fileId: number } | null;
+  /** When the folder last took in the Rive file, in ms since the epoch. */
+  syncedAt: number | null;
 }
 
 export interface RiveSyncResult {
@@ -132,6 +144,7 @@ export const api = {
   setWorkspace: (id: number) =>
     request<{ workspaces: BuildStatus["workspaces"] }>("/api/build/workspace", { method: "POST", body: JSON.stringify({ id }) }),
   riveStatus: () => request<RiveStatus>("/api/rive"),
+  riveOutline: () => request<RiveOutlinePayload>("/api/rive/outline"),
   /** Makes a file in the user's Rive account from the saved scenes and links the project to it. */
   riveLink: (projectId: number) =>
     request<RiveSyncResult>("/api/rive/link", { method: "POST", body: JSON.stringify({ projectId }) }),
