@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type HostProperty, type SceneInput, compileScenes, riveName } from "@rive3d/compiler";
 import {
-  ASSETS_DIR, AssetMeta, META_SUFFIX, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc, ProjectManifest,
+  ASSETS_DIR, AssetMeta, META_SUFFIX, LensDoc, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc, ProjectManifest,
   SceneDoc, assetTypeOf,
 } from "@rive3d/core";
 import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
@@ -214,7 +214,7 @@ function send(res: ServerResponse, status: number, value: unknown): void {
 /** Validates the JSON kinds of asset before they are written. */
 function checkedContent(fileName: string, bytes: Buffer): Buffer {
   const type = assetTypeOf(fileName);
-  const schema = type === "scene" ? SceneDoc : type === "material" ? MaterialDoc : type === "prefab" ? PrefabDoc : null;
+  const schema = type === "scene" ? SceneDoc : type === "material" ? MaterialDoc : type === "prefab" ? PrefabDoc : type === "lens" ? LensDoc : null;
   if (!schema) return bytes;
   return Buffer.from(JSON.stringify(schema.parse(JSON.parse(bytes.toString("utf8"))), null, 2) + "\n");
 }
@@ -384,7 +384,7 @@ async function writeBuildScenes(guids: string[]): Promise<void> {
 }
 
 /** The extensions that make a file the kind of asset it is: `.scene.json`, `.glb`. */
-const assetExtension = (fileName: string) => /(\.(scene|material|prefab|component)\.json|\.[^.]+)$/i.exec(fileName)?.[0] ?? "";
+const assetExtension = (fileName: string) => /(\.(scene|material|prefab|component|lens)\.json|\.[^.]+)$/i.exec(fileName)?.[0] ?? "";
 
 function checkedName(name: unknown): string {
   const clean = typeof name === "string" ? name.trim() : "";
@@ -448,7 +448,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method === "PUT" && !parts[3]) {
       if (asset.package !== PROJECT_PACKAGE) throw new HttpError(403, "Package assets are read-only");
       await writeFile(asset.file, checkedContent(asset.file, await body(req)));
-      // The preview is built from files too: a prefab or a material it uses.
+      // The preview is built from files too: a prefab, a material or a lens it uses.
       if (liveScene && asset.guid !== liveScene.guid) pendingScene ??= liveScene;
       return send(res, 200, { ok: true });
     }

@@ -25,6 +25,17 @@ export namespace Key {
     export const up: i32 = 265;
 }
 
+/// The optics of the camera the riv is seen through. A script changes the
+/// view by writing these; they are read every frame.
+export class Camera {
+    /// In mm, on a full-frame sensor: 24 is wide, 85 is long.
+    focalLength: f32 = 35;
+    /// The f-number. Nothing draws with it yet.
+    aperture: f32 = 2.8;
+    near: f32 = 0.1;
+    far: f32 = 200;
+}
+
 /// One object of the scene. Move it by writing its position, rotation
 /// (degrees, applied in XYZ order) and scale; `world` is recomputed from
 /// them and the parent's every frame, after every behaviour has updated.
@@ -43,6 +54,8 @@ export class Entity {
     scaleZ: f32 = 1;
     /// A hidden entity, and everything under it, is not drawn and gives no light.
     visible: bool = true;
+    /// Set on the entity the riv is seen from, and null on every other.
+    camera: Camera? = null;
     world: Mat4 = Mat4.identity();
     /// False when this entity or one above it is not visible.
     shown: bool = true;

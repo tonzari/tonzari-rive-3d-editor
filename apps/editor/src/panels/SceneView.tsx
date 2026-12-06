@@ -1,14 +1,18 @@
 // The hand-editing view: the open scene drawn with three.js, with orbit
 // navigation and a transform gizmo on the selection. It approximates the
 // runtime's look; the Riv Render panel is the truth.
-import { type Entity, MESH_RENDERER, type SceneDoc, fovFromLens, resolvedProps } from "@rive3d/core";
+import { DEFAULT_LENS, type Entity, MESH_RENDERER, cameraOptics, type SceneDoc, fovFromLens, resolvedProps } from "@rive3d/core";
 import { GizmoHelper, GizmoViewport, Grid, OrbitControls, TransformControls, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import { Move3d, Rotate3d, Scaling } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { assetUrl } from "@/lib/api";
+import { cn } from "@/lib/utils";
 import {
-  ASSET_DRAG_TYPE, applyAsset, componentDef, loadMaterial, resolveAsset, select, setTransform, useEditor,
+  ASSET_DRAG_TYPE, type GizmoMode, applyAsset, componentDef, loadLens, loadMaterial, resolveAsset, select, setGizmo, setTransform,
+  useEditor,
 } from "@/store/editor";
 
 const DEG = Math.PI / 180;
@@ -68,7 +72,12 @@ function CameraGizmo({ props }: { props: Record<string, unknown> }) {
   const helper = useRef<THREE.CameraHelper | null>(null);
   const scene = useThree((s) => s.scene);
   const { width, height } = useEditor((s) => s.project!.manifest.render);
-  const fov = fovFromLens(Number(props.focalLength), Number(props.sensorHeight));
+  const lensAsset = resolveAsset(props.lens);
+  const lens = useEditor((s) => (lensAsset ? s.lenses[lensAsset.guid] : undefined)) ?? DEFAULT_LENS;
+  useEffect(() => {
+    if (lensAsset) void loadLens(lensAsset.guid);
+  }, [lensAsset]);
+  const fov = fovFromLens(cameraOptics(lens, props).focalLength);
   useEffect(() => {
     if (!ref.current) return;
     const h = new THREE.CameraHelper(ref.current);
@@ -215,10 +224,39 @@ function SceneContents() {
   );
 }
 
+const GIZMOS: Array<{ mode: GizmoMode; icon: typeof Move3d; label: string; key: string }> = [
+  { mode: "translate", icon: Move3d, label: "Move", key: "W" },
+  { mode: "rotate", icon: Rotate3d, label: "Rotate", key: "E" },
+  { mode: "scale", icon: Scaling, label: "Scale", key: "R" },
+];
+
+/** Which gizmo the selection gets, in the corner of the view. */
+function GizmoPicker() {
+  const gizmo = useEditor((s) => s.gizmo);
+  return (
+    <div className="absolute top-2 left-2 z-10 flex gap-0.5 rounded-md border bg-panel/90 p-0.5 shadow-sm">
+      {GIZMOS.map(({ mode, icon: Icon, label, key }) => (
+        <Button
+          key={mode}
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          aria-pressed={gizmo === mode}
+          title={`${label} (${key})`}
+          className={cn(gizmo === mode && "bg-accent text-foreground")}
+          onClick={() => setGizmo(mode)}
+        >
+          <Icon />
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function SceneView() {
   return (
     <div
-      className="h-full w-full"
+      className="relative h-full w-full"
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) event.preventDefault();
       }}
@@ -237,6 +275,7 @@ export function SceneView() {
           <GizmoViewport labelColor="#111" axisHeadScale={0.9} />
         </GizmoHelper>
       </Canvas>
+      <GizmoPicker />
     </div>
   );
 }

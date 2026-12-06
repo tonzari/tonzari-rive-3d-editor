@@ -3,8 +3,9 @@
 // comes from a prefab, a value changed here is an override: its label turns
 // bold and gets a button that gives it back to the prefab.
 import {
-  CAMERA, type ComponentInstance, type Entity, type EntityOrigin, type FieldDef, MESH_RENDERER, type MaterialDoc,
-  type Vec3, fovFromLens, overrideKey, resolvedProps,
+  CAMERA, CAMERA_CONTROL, type ComponentInstance, DEFAULT_LENS, type Entity, type EntityOrigin, type FieldDef, type LensDoc, MESH_RENDERER,
+  type MaterialDoc,
+  LENS_KEYS, type Vec3, cameraOptics, fovFromLens, overrideKey, resolvedProps,
 } from "@rive3d/core";
 import { ChevronDown, Plus, Radio, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -15,8 +16,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
-  ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, edit, loadMaterial, removeComponent,
-  resolveAsset, revertAllOverrides, revertOverride, saveMaterial, setComponentProp, setEntityField, setExposed,
+  ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, edit, loadLens, loadMaterial, removeComponent,
+  resolveAsset, revertAllOverrides, revertOverride, saveLens, saveMaterial, setComponentProp, setEntityField, setExposed,
   switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
 
@@ -282,11 +283,58 @@ function MaterialEditor({ materialRef }: { materialRef: unknown }) {
   );
 }
 
+/**
+ * What the camera's lens gives it. A lens of the project is edited in place,
+ * which changes every camera that looks through it.
+ */
+function useLens(lensRef: unknown) {
+  const asset = resolveAsset(lensRef);
+  const loaded = useEditor((s) => (asset ? s.lenses[asset.guid] : undefined));
+  useEffect(() => {
+    if (asset) void loadLens(asset.guid);
+  }, [asset]);
+  return { asset, doc: asset ? loaded : DEFAULT_LENS };
+}
+
+/** Edits a lens of the project in place, which moves every camera still following it. */
+function LensEditor({ lensRef }: { lensRef: unknown }) {
+  const { asset, doc } = useLens(lensRef);
+  if (!asset || !doc || asset.package !== "project") return null;
+  const update = (patch: Partial<LensDoc>) => void saveLens(asset.guid, { ...doc, ...patch });
+  return (
+    <div className="mx-2.5 mt-1 rounded-sm border bg-background/40 py-1">
+      <div className="px-2.5 pb-0.5 text-[11px] text-muted-foreground">Lens preset: {asset.name}</div>
+      <Row label="Focal length">
+        <div className="flex flex-1 items-center gap-1.5">
+          <NumberInput value={doc.focalLength} step={1} min={8} max={300} onChange={(focalLength) => update({ focalLength })} />
+          <span className="w-6 text-[11px] text-muted-foreground">mm</span>
+        </div>
+      </Row>
+      <Row label="Aperture">
+        <div className="flex flex-1 items-center gap-1.5">
+          <NumberInput value={doc.aperture} step={0.1} min={0.7} max={32} onChange={(aperture) => update({ aperture })} />
+          <span className="w-6 text-[11px] text-muted-foreground">f</span>
+        </div>
+      </Row>
+    </div>
+  );
+}
+
 function ComponentSection({ entity, component, origin }: { entity: Entity; component: ComponentInstance; origin?: EntityOrigin }) {
   const def = componentDef(component.type);
   const props = resolvedProps(def, component);
   // The document's own to remove and expose, rather than brought by a prefab.
   const own = !origin?.inherited.includes(component.type);
+  const isCamera = component.type === CAMERA;
+  // A camera follows its lens, and a Camera Control the camera beside it,
+  // in each of these until it has a value of its own.
+  const camera = entity.components.find((c) => c.type === CAMERA);
+  const cameraProps = camera ? resolvedProps(componentDef(CAMERA), camera) : {};
+  const follows = isCamera || component.type === CAMERA_CONTROL;
+  const lens = useLens(follows ? cameraProps.lens : null).doc ?? DEFAULT_LENS;
+  const base = isCamera ? lens : { ...lens, ...cameraOptics(lens, cameraProps) };
+  const optics = cameraOptics(base, props);
+  const followed = isCamera ? "lens" : "camera";
   return (
     <Section
       title={def?.displayName ?? component.type}
@@ -298,14 +346,28 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
     >
       {!def && <div className="px-2.5 text-destructive">Unknown component. Is its package still in the project?</div>}
       {def?.fields.map((field) => {
+        const lensKey = follows ? LENS_KEYS.find((key) => key === field.key) : undefined;
+        const value = lensKey ? optics[lensKey] : props[field.key];
+        const offLens = lensKey !== undefined && props[field.key] != null && props[field.key] !== base[lensKey];
         const label = field.label ?? field.key;
         const overridden = origin?.overridden.has(overrideKey(component.type, field.key));
         const exposed = component.exposed?.[field.key];
         return (
           <div key={field.key}>
             <Row label={label} onRevert={overridden ? () => revertOverride(entity.id, component.type, field.key) : undefined}>
-              <FieldInput field={field} value={props[field.key]} onChange={(value) => setComponentProp(entity.id, component.type, field.key, value)} />
-              {own && EXPOSABLE.has(field.type) && (
+              <FieldInput field={field} value={value} onChange={(value) => setComponentProp(entity.id, component.type, field.key, value)} />
+              {offLens && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Set ${label} back to the ${followed}`}
+                  title={`Follow the ${followed} again`}
+                  onClick={() => setComponentProp(entity.id, component.type, field.key, null)}
+                >
+                  <Undo2 />
+                </Button>
+              )}
+              {own && EXPOSABLE.has(field.type) && (def?.script !== undefined || exposed !== undefined) && (
                 <Button
                   variant="ghost"
                   size="icon-xs"
@@ -328,11 +390,12 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
       {def && def.events.length > 0 && (
         <Row label="Events"><span className="font-mono text-[11px] text-muted-foreground select-text">{def.events.join(", ")}</span></Row>
       )}
-      {component.type === CAMERA && (
+      {isCamera && (
         <Row label="Field of view">
-          <span className="tabular-nums">{fovFromLens(Number(props.focalLength), Number(props.sensorHeight)).toFixed(1)}° vertical</span>
+          <span className="tabular-nums">{fovFromLens(optics.focalLength).toFixed(1)}° vertical</span>
         </Row>
       )}
+      {isCamera && <LensEditor lensRef={props.lens} />}
       {component.type === MESH_RENDERER && <MaterialEditor materialRef={props.material} />}
     </Section>
   );

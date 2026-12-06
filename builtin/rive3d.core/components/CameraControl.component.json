@@ -1,0 +1,10 @@
+{
+  "name": "CameraControl",
+  "displayName": "Camera Control",
+  "description": "Put it on the main camera and expose its fields to let the app around the riv set the focal length and aperture. Each follows the camera until it is changed here.",
+  "script": "CameraControl.as",
+  "fields": [
+    { "key": "focalLength", "label": "Focal length", "type": "number", "default": null, "min": 8, "max": 300, "step": 1, "unit": "mm" },
+    { "key": "aperture", "label": "Aperture", "type": "number", "default": null, "min": 0.7, "max": 32, "step": 0.1, "unit": "f" }
+  ]
+}

@@ -7,7 +7,7 @@
 //   name
 //   background [r,g,b]   ambient [r,g,b]
 //   entities [{ name, parent (index or -1), t [position, rotation, scale], tags? }]
-//   camera { entity, fov (radians, vertical), near, far }
+//   camera { entity, focalLength (mm, full frame), aperture (f-number), near, far }
 //   lights [{ entity, type 0|1, color [r,g,b], range }]
 //   draws  [{ entity, mesh, color [r,g,b], shader, texture }]
 //
@@ -41,7 +41,7 @@ import {
     SCENE_COUNT, MESH_COUNT, TEXTURE_COUNT, sceneName, sceneBlob, meshBlob, meshTexture, surfaceShader,
     textureImage,
 } from "./assets";
-import { Behaviour, Entity, Scene } from "./engine";
+import { Behaviour, Camera, Entity, Scene } from "./engine";
 import { createBehaviours } from "./behaviours";
 
 const FRAME_BYTES: u32 = 240;
@@ -161,9 +161,7 @@ export class Main extends Layout {
     sceneProperty: PropertyString? = null;
 
     cameraEntity: Entity? = null;
-    fov: f32 = 0.9;
-    near: f32 = 0.1;
-    far: f32 = 200;
+    camera: Camera = new Camera();
     width: u32 = 960;
     height: u32 = 540;
 
@@ -327,10 +325,17 @@ export class Main extends Layout {
 
         let camera = scene.get("camera");
         if (camera != null) {
-            this.cameraEntity = this.entityAt(camera.intOr("entity", -1));
-            this.fov = <f32>camera.numberOr("fov", 0.9);
-            this.near = <f32>camera.numberOr("near", 0.1);
-            this.far = <f32>camera.numberOr("far", 200);
+            let optics = new Camera();
+            optics.focalLength = <f32>camera.numberOr("focalLength", 35);
+            optics.aperture = <f32>camera.numberOr("aperture", 2.8);
+            optics.near = <f32>camera.numberOr("near", 0.1);
+            optics.far = <f32>camera.numberOr("far", 200);
+            this.camera = optics;
+            let cameraEntity = this.entityAt(camera.intOr("entity", -1));
+            this.cameraEntity = cameraEntity;
+            if (cameraEntity != null) {
+                cameraEntity.camera = optics;
+            }
         }
 
         let frame = this.frameData;
@@ -817,7 +822,10 @@ export class Main extends Layout {
             view = Mat4.identity();
         }
         let aspect = <f32>this.width / <f32>this.height;
-        let viewProj = Mat4.perspective(this.fov, aspect, this.near, this.far) * view;
+        // A full-frame sensor is 24 mm tall.
+        let optics = this.camera;
+        let fov = 2 * Mathf.atan2(12, Mathf.max(optics.focalLength, 1));
+        let viewProj = Mat4.perspective(fov, aspect, optics.near, optics.far) * view;
         let frame = this.frameData;
         viewProj.writeToBuffer(frame, 0);
         writeF32(frame, 16, eye.m[12]);

@@ -8,8 +8,8 @@
 // entity that exists only in the view is recorded on its instance as an
 // override.
 import {
-  type AssetRecord, type AssetType, type ComponentDef, type Entity, type EntityOrigin, MESH_RENDERER,
-  MaterialDoc, PrefabDoc, type PrefabOverride, SceneDoc, type Transform, type Vec3, expandScene,
+  type AssetRecord, type AssetType, CAMERA, type ComponentDef, type Entity, type EntityOrigin, LENS_KEYS, LensDoc,
+  MESH_RENDERER, MaterialDoc, PrefabDoc, type PrefabOverride, SceneDoc, type Transform, type Vec3, expandScene,
   prefabInstance, remapEntityRefs,
 } from "@rive3d/core";
 import { create } from "zustand";
@@ -29,6 +29,7 @@ interface EditorState {
   /** Assets by guid and by `<package>:<path>`, the two ways a scene refers to one. */
   assetIndex: Map<string, AssetRecord>;
   materials: Record<string, MaterialDoc>;
+  lenses: Record<string, LensDoc>;
   /** Every prefab of the project by guid, for expanding instances. */
   prefabs: Record<string, PrefabDoc>;
   sceneGuid: string | null;
@@ -46,6 +47,10 @@ interface EditorState {
   future: SceneDoc[];
   log: LogEntry[];
   error: string | null;
+  /** The package whose assets the project panel shows. */
+  browsing: string;
+  /** Files are on their way into the project. */
+  importing: boolean;
 }
 
 const HISTORY_LIMIT = 100;
@@ -53,9 +58,10 @@ let lastEditKey: string | null = null;
 let lastEditTime = 0;
 
 export const useEditor = create<EditorState>(() => ({
-  project: null, assetIndex: new Map(), materials: {}, prefabs: {}, sceneGuid: null, docType: "scene",
+  project: null, assetIndex: new Map(), materials: {}, lenses: {}, prefabs: {}, sceneGuid: null, docType: "scene",
   scene: null, view: null, origins: new Map(), selectedId: null,
   dirty: false, gizmo: "translate", past: [], future: [], log: [], error: null,
+  browsing: "project", importing: false,
 }));
 
 const get = useEditor.getState;
@@ -146,6 +152,24 @@ export async function saveMaterial(guid: string, doc: MaterialDoc): Promise<void
   set((s) => ({ materials: { ...s.materials, [guid]: doc } }));
   await api.saveAsset(guid, doc);
   // The compiler reads materials from disk, so the preview needs a recompile.
+  push();
+}
+
+/** Loads a lens's document into the cache the scene view and inspector read. */
+export async function loadLens(guid: string, force = false): Promise<void> {
+  if (!force && get().lenses[guid]) return;
+  try {
+    const doc = LensDoc.parse(await api.assetJson(guid));
+    set((s) => ({ lenses: { ...s.lenses, [guid]: doc } }));
+  } catch (error) {
+    logMessage("error", `Lens ${guid}: ${(error as Error).message}`);
+  }
+}
+
+export async function saveLens(guid: string, doc: LensDoc): Promise<void> {
+  set((s) => ({ lenses: { ...s.lenses, [guid]: doc } }));
+  await api.saveAsset(guid, doc);
+  // Every camera that looks through it changes, in the preview too.
   push();
 }
 
@@ -252,6 +276,8 @@ useEditor.subscribe(() => {
     set({ selectedId: null });
   }
 });
+export const browsePackage = (name: string) => set({ browsing: name });
+
 export const setGizmo = (gizmo: GizmoMode) => set({ gizmo });
 
 const emptyTransform = (): Transform => ({ position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] });
@@ -394,16 +420,20 @@ export function ownsComponent(id: string, type: string): boolean {
 
 export function setComponentProp(id: string, type: string, prop: string, value: unknown): void {
   const origins = get().origins;
+  // Putting a lens on a camera sets what the lens sets: the camera's own
+  // focal length and aperture give way to it.
+  const changes: [string, unknown][] = type === CAMERA && prop === "lens"
+    ? [[prop, value], ...LENS_KEYS.map((key): [string, unknown] => [key, null])]
+    : [[prop, value]];
   edit((scene) => {
     const own = scene.entities.find((e) => e.id === id);
     const component = own?.components.find((c) => c.type === type);
-    if (component) {
-      component.props[prop] = value;
-      return;
-    }
     const origin = origins.get(id);
     const instance = origin && scene.entities.find((e) => e.id === origin.instance);
-    if (instance?.prefab) setOverride(instance, origin!.rel, type, prop, value);
+    for (const [key, next] of changes) {
+      if (component) component.props[key] = next;
+      else if (instance?.prefab) setOverride(instance, origin!.rel, type, key, next);
+    }
   }, `${id}:${type}.${prop}`);
 }
 
@@ -553,6 +583,13 @@ export async function applyAsset(guid: string): Promise<void> {
         return;
       }
       setComponentProp(target.id, MESH_RENDERER, "material", asset.guid);
+    } else if (asset.type === "lens") {
+      const target = view?.entities.find((e) => e.id === selectedId);
+      if (!target?.components.some((c) => c.type === CAMERA)) {
+        logMessage("info", "Select an entity with a Camera to give it a lens");
+        return;
+      }
+      setComponentProp(target.id, CAMERA, "lens", asset.guid);
     }
   } catch (error) {
     logMessage("error", `${asset.name}: ${(error as Error).message}`);

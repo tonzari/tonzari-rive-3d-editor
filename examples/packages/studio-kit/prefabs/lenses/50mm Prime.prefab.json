@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "description": "Full-frame 50mm prime lens.",
-  "entities": [
-    { "id": "root", "name": "Camera 50mm", "transform": { "position": [0, 1.5, 6] },
-      "components": [{ "type": "rive3d.core/Camera", "props": { "focalLength": 50, "sensorHeight": 24, "main": false } }] }
-  ]
-}
