@@ -25,14 +25,14 @@ export function ProjectDialog({ mode, onClose }: { mode: "new" | "open"; onClose
   const [name, setName] = useState("");
   /** The folder as typed or chosen. Until then a new project's follows its name. */
   const [typed, setTyped] = useState<string | null>(null);
-  /** Where a new project's folder goes: at first beside the open project's. */
+  /** Where a new project's folder goes: at first the projects folder. */
   const [location, setLocation] = useState("");
   const [canChoose, setCanChoose] = useState(false);
   const [choosing, setChoosing] = useState(false);
   useEffect(() => {
-    api.projects().then(({ current, canChoose }) => {
+    api.projects().then(({ projectsDir, canChoose }) => {
       setCanChoose(canChoose);
-      setLocation((now) => now || current.replace(/[\\/][^\\/]*$/, ""));
+      setLocation((now) => now || projectsDir);
     }, () => undefined);
   }, []);
   const suggested = mode === "new" && location ? `${location.replace(/\/$/, "")}/${folderName(name)}` : "";
@@ -78,7 +78,7 @@ export function ProjectDialog({ mode, onClose }: { mode: "new" | "open"; onClose
           <DialogTitle>{mode === "new" ? "New project" : "Open a project"}</DialogTitle>
           <DialogDescription>
             {mode === "new"
-              ? "Give the project a name. Its folder is made beside the open project unless you choose or type another, and starts with one scene."
+              ? "Give the project a name. Its folder is made in your projects folder unless you choose or type another, and starts with one scene."
               : "Give the folder of the project: the one with rive3d.project.json in it."}
           </DialogDescription>
         </DialogHeader>

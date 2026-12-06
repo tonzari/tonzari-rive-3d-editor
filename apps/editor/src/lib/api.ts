@@ -83,9 +83,9 @@ export const assetUrl = (guid: string) => `/api/asset/${guid}`;
 
 export const api = {
   project: () => request<ProjectPayload>("/api/project"),
-  /** The folder of the open project and of those opened lately, newest first. */
+  /** The folder of the open project, the one projects are kept in, and those opened lately, newest first. */
   projects: () =>
-    request<{ current: string; recent: Array<{ dir: string; name: string }>; canChoose: boolean }>("/api/projects"),
+    request<{ current: string; projectsDir: string; recent: Array<{ dir: string; name: string }>; canChoose: boolean }>("/api/projects"),
   /** Has the server show the system's folder dialog. Null when it is cancelled. */
   chooseFolder: (purpose: "new" | "open") =>
     request<{ dir: string | null }>("/api/projects/choose", { method: "POST", body: JSON.stringify({ for: purpose }) }),

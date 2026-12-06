@@ -16,7 +16,7 @@ pnpm install
 pnpm dev
 ```
 
-Open http://localhost:5310. The first time, it loads the demo project in `examples/demo-project`.
+Open http://localhost:5310. Projects are kept in `~/Projects/rive-3d-projects` unless you choose another folder (set `RIVE3D_PROJECTS` to change the default). The first time, a starter project is made there.
 
 
 ## Working with the Rive editor

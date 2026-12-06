@@ -53,10 +53,27 @@ async function remember(dir: string, name: string): Promise<void> {
 
 const isProject = (dir: string) => existsSync(join(dir, PROJECT_FILE));
 
+// Where projects are kept unless someone says otherwise: a new one's folder
+// is offered here, and the folder dialog starts here.
+const PROJECTS_DIR = resolve(process.env.RIVE3D_PROJECTS ?? join(homedir(), "Projects", "rive-3d-projects"));
+
+/** A project to start in when none was opened before: one from the projects folder, or a new one made there. */
+async function defaultProject(): Promise<string> {
+  await mkdir(PROJECTS_DIR, { recursive: true });
+  const folders = (await readdir(PROJECTS_DIR, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory()).map((entry) => join(PROJECTS_DIR, entry.name)).sort();
+  const found = folders.find(isProject);
+  if (found) return found;
+  const dir = join(PROJECTS_DIR, "my-project");
+  await createProject(dir, "My Project");
+  console.log(`rive3d server: made a first project in ${dir}`);
+  return dir;
+}
+
 // A folder named on the command line or in RIVE3D_PROJECT wins. Otherwise
-// the server starts where the editor last was, or in the demo project.
+// the server starts where the editor last was, or in the projects folder.
 const named = process.argv[2] ?? process.env.RIVE3D_PROJECT;
-let projectDir = resolve(named ?? (await recentProjects()).find((p) => isProject(p.dir))?.dir ?? "../../examples/demo-project");
+let projectDir = resolve(named ?? (await recentProjects()).find((p) => isProject(p.dir))?.dir ?? (await defaultProject()));
 if (!isProject(projectDir)) {
   console.error(`No ${PROJECT_FILE} in ${projectDir}`);
   process.exit(1);
@@ -659,14 +676,15 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (parts[1] === "projects") {
     if (req.method === "GET" && !parts[2]) {
       return send(res, 200, {
-        current: projectDir, recent: (await recentProjects()).filter((p) => isProject(p.dir)), canChoose: CAN_CHOOSE_FOLDER,
+        current: projectDir, projectsDir: PROJECTS_DIR,
+        recent: (await recentProjects()).filter((p) => isProject(p.dir)), canChoose: CAN_CHOOSE_FOLDER,
       });
     }
     // Answers when the dialog is closed, however long that takes.
     if (req.method === "POST" && parts[2] === "choose") {
       const request = JSON.parse((await body(req, 4096)).toString() || "{}");
       const prompt = request.for === "new" ? "Choose where to keep the new project's folder" : "Choose a project's folder";
-      return send(res, 200, { dir: await chooseFolder(prompt, dirname(projectDir)) });
+      return send(res, 200, { dir: await chooseFolder(prompt, PROJECTS_DIR) });
     }
     if (req.method === "POST" && (parts[2] === "open" || parts[2] === "create")) {
       const request = JSON.parse((await body(req, 4096)).toString() || "{}");
