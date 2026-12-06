@@ -1,7 +1,7 @@
 // Scene document + packages -> a Rive project directory that `rive` builds
 // into a .riv. Only what the scene refers to is written.
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Euler, MathUtils, Matrix4, Vector3 } from "three";
@@ -11,19 +11,32 @@ import {
 } from "@rive3d/core";
 import { type Project, prefabSources, readJson, resolveAssetRef } from "@rive3d/core/project";
 
+import { FILE_PREFIX, type HostProperty, SCRIPT_DIR, isOwnedFile, patchMarkup, patchYaml, sceneArtboardSize } from "./markup.ts";
+import { parseRml, serializeRml } from "./rml.ts";
+
+export type { HostProperty } from "./markup.ts";
+export { isOwnedFile, riveLink } from "./markup.ts";
+
+/** The size of the scene's artboard in a scene.rml, or null when it cannot be told. */
+export function markupArtboardSize(markup: string): { width: number; height: number } | null {
+  try {
+    return sceneArtboardSize(parseRml(markup));
+  } catch {
+    return null;
+  }
+}
+
+/** The folder of a project that is its Rive project: what `rive push` and `rive pull` work on. */
+export const riveFolder = (projectDir: string) => join(projectDir, "Rive");
+
+/** Where a compile records the view model properties it added, beside scene.rml. Rive skips dot files. */
+const OWNED_FILE = ".rive3d-owned.json";
+/** Files of a Rive project folder that are neither sources nor the compiler's to manage. */
+const KEPT = new Set(["rive.yaml", "scene.rml", OWNED_FILE, "AGENTS.md", "CLAUDE.md", ".gitignore"]);
+
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../runtime/src");
 const RUNTIME_FILES = ["main.as", "engine.as", "glb_loader.as"] as const;
 const MAX_LIGHTS = 4;
-
-/** A property of the riv's view model, which the host app reads and writes by name. */
-export interface HostProperty {
-  name: string;
-  kind: "number" | "boolean" | "string" | "color" | "trigger";
-  /** The value it starts with; a trigger has none. */
-  value?: number | boolean | string | number[];
-  /** "in" is the host's to set, "out" is fired by the scene, "both" is the current scene's name. */
-  direction: "in" | "out" | "both";
-}
 
 /** The view model property that names the current scene and, when set, changes it. */
 export const SCENE_PROPERTY = "scene";
@@ -50,12 +63,23 @@ async function writeIfChanged(file: string, content: Buffer | string): Promise<v
   await writeFile(file, next);
 }
 
-/** Removes files in `dir` that this compile did not write. */
-async function prune(dir: string, keep: Set<string>): Promise<void> {
-  if (!existsSync(dir)) return;
-  for (const name of await readdir(dir)) {
-    if (!keep.has(name)) await rm(join(dir, name), { recursive: true, force: true });
+/**
+ * The source files of a Rive project folder, by their path in it. The build
+ * output, logs and dot files are not sources; .libraries is what `rive pull`
+ * downloads for a file that imports from a library.
+ */
+async function sourceFiles(dir: string, under = ""): Promise<string[]> {
+  if (!existsSync(join(dir, under))) return [];
+  const out: string[] = [];
+  for (const entry of await readdir(join(dir, under), { withFileTypes: true })) {
+    const path = under ? `${under}/${entry.name}` : entry.name;
+    if (!under && (entry.name === "build" || KEPT.has(entry.name))) continue;
+    if (entry.name.startsWith(".") && entry.name !== ".libraries") continue;
+    if (/\.(log|riv|rev)$|~$/.test(entry.name)) continue;
+    if (entry.isDirectory()) out.push(...(await sourceFiles(dir, path)));
+    else out.push(path);
   }
+  return out;
 }
 
 /**
@@ -131,6 +155,14 @@ function propLiteral(type: string, value: unknown): string | null {
 export interface CompileOptions {
   /** The Rive project's name, which names the .riv. Defaults to the project's. */
   name?: string;
+  /**
+   * The project's Rive folder: the Rive project that is linked to a file in
+   * the Rive editor. When it holds a scene.rml, that markup and the files
+   * added in Rive are what the compile builds on, so the riv has the UI made
+   * there. It may be `outDir` itself, which is how the folder is brought up
+   * to date before a push.
+   */
+  source?: string;
 }
 
 export interface SceneInput {
@@ -139,8 +171,6 @@ export interface SceneInput {
   doc: SceneDoc;
 }
 
-const xml = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
-const hex = (c: number) => Math.round(Math.min(1, Math.max(0, c)) * 255).toString(16).padStart(2, "0").toUpperCase();
 
 /** What an exposed field of each type is in the view model, and how the script's field is set from it. */
 const EXPOSURES: Record<string, { kind: HostProperty["kind"]; getter: string; property: string; read: (p: string) => string } | undefined> = {
@@ -453,109 +483,52 @@ export async function compileScenes(
 
   const warnings = allWarnings;
   const { width, height } = project.manifest.render;
-  const name = options.name ?? riveName(project.manifest.name);
-  await writeIfChanged(join(outDir, "rive.yaml"), [
-    `name: ${name}`, "main: main", "scripting: wasm",
-    "logs:", "  file: build/rive.log", "  problems: build/problems.log", "",
-  ].join("\n"));
-
-  // The artboard is declared rather than left for Rive to generate, for the
-  // sake of its state machine: the entry state gives the scene keyboard
-  // focus. Rive's own player focuses a file on opening it, a runtime
-  // embedded in a page or an app does not, and without focus no key event
-  // reaches a script.
-  // With markup in the project, data files and images are embedded only
-  // when declared. Each goes by its file name without the extension.
   if (scenes.length > 100) throw new Error("A riv holds at most 100 scenes");
-  const assetLines = [
-    ...scenes.map((_, i) => `<BlobAsset file="scenes/scene${i}.json" name="scene${i}" id="0:${100 + i}"/>`),
-    ...[...meshFiles.keys()].map((guid, i) => `<BlobAsset file="meshes/${guid}.glb" name="${guid}" id="0:${200 + i}"/>`),
-    ...[...textures].map(([file, image], i) =>
-      `<ImageAsset file="textures/${file}.${image.extension}" name="${file}" id="0:${5000 + i}"/>`),
-  ].map((line) => `    ${line}`).join("\n");
-  // The view model is the riv's surface to the app around it: the fields
-  // scenes expose, the events their scripts emit, and the current scene.
-  const VM_TAGS = { number: "Number", boolean: "Boolean", string: "String", color: "Color", trigger: "Trigger" };
-  const propertyLines: string[] = [];
-  const valueLines: string[] = [];
-  for (const [i, property] of [...properties.values()].entries()) {
-    const tag = VM_TAGS[property.kind];
-    const id = `0:${9010 + i}`;
-    propertyLines.push(`        <ViewModelProperty${tag} name="${xml(property.name)}" id="${id}"/>`);
-    const value = Array.isArray(property.value) ? `FF${property.value.slice(0, 3).map(hex).join("")}` : property.value;
-    valueLines.push(value === undefined
-      ? `            <ViewModelInstance${tag} viewModelPropertyId="${id}"/>`
-      : `            <ViewModelInstance${tag} propertyValue="${xml(String(value))}" viewModelPropertyId="${id}"/>`);
-  }
-  await writeIfChanged(join(outDir, "scene.rml"), `<Rive version="1" kind="fragment">
-    <Artboard defaultStateMachineId="0:7" viewModelId="0:9000" width="${width}" height="${height}" styleId="0:5" name="main" id="0:2">
-        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
-        <LayoutComponent width="${width}" height="${height}" styleId="0:11" name="Root" id="0:10">
-            <LayoutComponentStyle layoutWidthScaleType="fill" layoutHeightScaleType="fill"
-                widthUnitsValue="auto" heightUnitsValue="auto" name="Style" id="0:11"/>
-            <ScriptedLayout scriptAssetId="0:80" name="Scene" id="0:12">
-                <FocusData/>
-            </ScriptedLayout>
-        </LayoutComponent>
-        <StateMachine name="Scene" id="0:7">
-            <StateMachineLayer name="Main" id="0:8">
-                <AnyState x="0" y="-100" id="0:60"/>
-                <ExitState x="400" y="-100" id="0:61"/>
-                <EntryState x="0" y="0" id="0:62">
-                    <StateTransition stateToId="0:70"/>
-                </EntryState>
-                <AnimationState x="200" y="0" stateName="Run" id="0:70">
-                    <FocusActionTarget targetId="0:12"/>
-                </AnimationState>
-            </StateMachineLayer>
-        </StateMachine>
-    </Artboard>
 
-    <ScriptAsset file="main.as" name="main" id="0:80"/>
-${assetLines}
+  const source = options.source ? resolve(options.source) : null;
+  const inPlace = source === resolve(outDir);
+  const base = source && existsSync(join(source, "scene.rml")) ? source : null;
+  /** Every file of the Rive project this compile writes, by its path in it. */
+  const written = new Set<string>();
+  const put = async (path: string, content: Buffer | string) => {
+    written.add(path);
+    await writeIfChanged(join(outDir, path), content);
+  };
 
-    <ViewModel defaultInstanceId="0:9001" name="Scene" id="0:9000">
-${propertyLines.join("\n")}
-        <ViewModelInstance exports="true" name="Default" id="0:9001">
-${valueLines.join("\n")}
-        </ViewModelInstance>
-    </ViewModel>
-</Rive>
-`);
-
-  for (const file of RUNTIME_FILES) {
-    await writeIfChanged(join(outDir, file), await readFile(join(RUNTIME_DIR, file)));
-  }
-  await writeIfChanged(join(outDir, "standard.wgsl"), prelude + "\n" + (await readFile(join(RUNTIME_DIR, "standard.wgsl"), "utf8")));
+  for (const file of RUNTIME_FILES) await put(`${SCRIPT_DIR}/${file}`, await readFile(join(RUNTIME_DIR, file)));
+  await put(`${FILE_PREFIX}standard.wgsl`, prelude + "\n" + (await readFile(join(RUNTIME_DIR, "standard.wgsl"), "utf8")));
   for (const [guid, file] of shaderFiles) {
-    await writeIfChanged(join(outDir, "shaders", `${guid}.wgsl`), prelude + "\n" + (await readFile(file, "utf8")));
+    await put(`${FILE_PREFIX}shader_${guid}.wgsl`, prelude + "\n" + (await readFile(file, "utf8")));
   }
-  await prune(join(outDir, "shaders"), new Set([...shaderFiles.keys()].map((g) => `${g}.wgsl`)));
+  // Data files and images are embedded only when the markup declares them,
+  // each under its file name without the extension. They sit at the top of
+  // the project as .bin, which is where and how `rive pull` writes them.
+  const assets: Array<{ tag: "BlobAsset" | "ImageAsset"; file: string; name: string }> = [];
+  for (const [i, json] of sceneJsons.entries()) {
+    assets.push({ tag: "BlobAsset", file: `${FILE_PREFIX}scene${i}.bin`, name: `${FILE_PREFIX}scene${i}` });
+    await put(`${FILE_PREFIX}scene${i}.bin`, json as string);
+  }
   for (const [guid, file] of meshFiles) {
-    await writeIfChanged(join(outDir, "meshes", `${guid}.glb`), await readFile(file));
+    assets.push({ tag: "BlobAsset", file: `${FILE_PREFIX}mesh_${guid}.bin`, name: `${FILE_PREFIX}mesh_${guid}` });
+    await put(`${FILE_PREFIX}mesh_${guid}.bin`, await readFile(file));
   }
-  await prune(join(outDir, "meshes"), new Set([...meshFiles.keys()].map((g) => `${g}.glb`)));
-
-  const textureFiles = new Set<string>();
   for (const [name, image] of textures) {
-    textureFiles.add(`${name}.${image.extension}`);
-    await writeIfChanged(join(outDir, "textures", `${name}.${image.extension}`), image.bytes);
+    assets.push({ tag: "ImageAsset", file: `${FILE_PREFIX}${name}.${image.extension}`, name: `${FILE_PREFIX}${name}` });
+    await put(`${FILE_PREFIX}${name}.${image.extension}`, image.bytes);
   }
-  await prune(join(outDir, "textures"), textureFiles);
 
   // Component scripts import the engine as "rive3d"; in the built project
-  // it is the module two folders up.
+  // it is the module one folder up.
   const scripts = [...scriptFiles.values()];
   for (const [i, script] of scripts.entries()) {
-    const source = (await readFile(script.file, "utf8")).replace(/(from\s+)["']rive3d["']/g, '$1"../engine"');
-    await writeIfChanged(join(outDir, "components", `c${i}.as`), source);
+    const text = (await readFile(script.file, "utf8")).replace(/(from\s+)["']rive3d["']/g, '$1"../engine"');
+    await put(`${SCRIPT_DIR}/components/c${i}.as`, text);
   }
-  await prune(join(outDir, "components"), new Set(scripts.map((_, i) => `c${i}.as`)));
 
   const classes = [...bindingClasses.values()];
   const generated = [...classes, ...creators].join("\n");
   const used = (word: string) => new RegExp(`\\b${word}\\b`).test(generated);
-  await writeIfChanged(join(outDir, "behaviours.as"), [
+  await put(`${SCRIPT_DIR}/behaviours.as`, [
     "// Generated by @rive3d/compiler. Do not edit.",
     ...(used("Vector") ? ['import { Vector } from "rive/vector";'] : []),
     ...(used("Color") ? ['import { Color } from "rive/color";'] : []),
@@ -577,18 +550,12 @@ ${valueLines.join("\n")}
     "",
   ].join("\n"));
 
-  for (const [i, json] of sceneJsons.entries()) {
-    await writeIfChanged(join(outDir, "scenes", `scene${i}.json`), json as string);
-  }
-  await prune(join(outDir, "scenes"), new Set(scenes.map((_, i) => `scene${i}.json`)));
-  await rm(join(outDir, "scene.json"), { force: true });
-
   // Asset names are generated into a module as literals instead of
   // travelling in scene.json: Rive embeds assets that scripts refer to, and
   // its build can check a literal name.
   const cases = (names: string[], call: string) =>
     names.map((n, i) => `    if (index == ${i}) {\n        return context.${call}("${n}");\n    }`).join("\n");
-  await writeIfChanged(join(outDir, "assets.as"), [
+  await put(`${SCRIPT_DIR}/assets.as`, [
     "// Generated by @rive3d/compiler. Do not edit.",
     'import { Context } from "rive/host";',
     'import { BlobAsset } from "rive/blob_asset";',
@@ -605,7 +572,7 @@ ${valueLines.join("\n")}
     "}",
     "",
     "export function sceneBlob(context: Context, index: i32): BlobAsset? {",
-    cases(scenes.map((_, i) => `scene${i}`), "blob"),
+    cases(scenes.map((_, i) => `${FILE_PREFIX}scene${i}`), "blob"),
     "    return null;",
     "}",
     "",
@@ -617,22 +584,65 @@ ${valueLines.join("\n")}
     "}",
     "",
     "export function meshBlob(context: Context, index: i32): BlobAsset? {",
-    // A blob goes by its bare file name, whatever folder it is in.
-    cases([...meshFiles.keys()], "blob"),
+    cases([...meshFiles.keys()].map((g) => `${FILE_PREFIX}mesh_${g}`), "blob"),
     "    return null;",
     "}",
     "",
     "export function surfaceShader(context: Context, index: i32): GPUShaderModule? {",
-    cases(["standard", ...[...shaderFiles.keys()].map((g) => `shaders/${g}`)], "shader"),
+    cases(["standard", ...[...shaderFiles.keys()].map((g) => `shader_${g}`)].map((n) => FILE_PREFIX + n), "shader"),
     "    return null;",
     "}",
     "",
     "export function textureImage(context: Context, index: i32): Image? {",
-    cases([...textures.keys()], "image"),
+    cases([...textures.keys()].map((n) => FILE_PREFIX + n), "image"),
     "    return null;",
     "}",
     "",
   ].join("\n"));
+
+  // What was added in Rive comes along: its fonts, images and scripts.
+  if (base && !inPlace) {
+    for (const path of await sourceFiles(base)) {
+      if (!isOwnedFile(path)) await put(path, await readFile(join(base, path)));
+    }
+  }
+
+  let previouslyOwned: string[] = [];
+  if (base && existsSync(join(base, OWNED_FILE))) {
+    try {
+      const recorded = JSON.parse(await readFile(join(base, OWNED_FILE), "utf8")).properties;
+      if (Array.isArray(recorded)) previouslyOwned = recorded.filter((name) => typeof name === "string");
+    } catch {
+      // Unreadable: nothing is taken out of the view model this time.
+    }
+  }
+  const markup = patchMarkup(base ? parseRml(await readFile(join(base, "scene.rml"), "utf8")) : null, {
+    width, height, properties: [...properties.values()], assets, written, previouslyOwned,
+  });
+  warnings.push(...markup.warnings);
+  await writeIfChanged(join(outDir, "scene.rml"), serializeRml(markup.root));
+  await writeIfChanged(join(outDir, OWNED_FILE), JSON.stringify({ properties: markup.owned }, null, 2) + "\n");
+  const yaml = source && existsSync(join(source, "rive.yaml")) ? await readFile(join(source, "rive.yaml"), "utf8") : null;
+  await writeIfChanged(join(outDir, "rive.yaml"), patchYaml(yaml, {
+    name: options.name, fallbackName: riveName(project.manifest.name), keepLink: inPlace,
+  }));
+
+  // The CLI's build output and logs stay out of source control, as in a project `rive create` makes.
+  if (inPlace && !existsSync(join(outDir, ".gitignore"))) await writeFile(join(outDir, ".gitignore"), "build/\n");
+
+  // What an earlier compile wrote and this one did not. In the Rive folder
+  // only the compiler's own files go; anywhere else the folder is all its.
+  for (const path of await sourceFiles(outDir)) {
+    if (written.has(path) || (inPlace && !isOwnedFile(path))) continue;
+    await rm(join(outDir, path), { force: true });
+    for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) {
+      try {
+        await rmdir(join(outDir, dir));
+      } catch {
+        break; // Not empty.
+      }
+    }
+  }
 
   return {
     outDir, warnings, properties: [...properties.values()], scripts: scripts.map((s) => s.file),

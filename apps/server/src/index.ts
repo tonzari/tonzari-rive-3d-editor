@@ -10,7 +10,9 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
-import { type HostProperty, type SceneInput, compileScenes, riveName } from "@rive3d/compiler";
+import {
+  type HostProperty, type SceneInput, compileScenes, isOwnedFile, markupArtboardSize, riveFolder, riveLink, riveName,
+} from "@rive3d/compiler";
 import {
   ASSETS_DIR, AssetMeta, CAMERA, LIGHT, META_SUFFIX, LensDoc, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc,
   ProjectManifest, SceneDoc, assetTypeOf,
@@ -130,7 +132,7 @@ async function applyScene(scene: OpenDoc): Promise<void> {
   let scripts: string[] = [];
   try {
     const skipped: string[] = [];
-    const result = await compileScenes(project, await sceneInputs(scene, true, skipped), buildDir);
+    const result = await compileScenes(project, await sceneInputs(scene, true, skipped), buildDir, { source: riveFolder(projectDir) });
     warnings = [...skipped, ...result.warnings];
     stats = result.stats;
     scripts = result.scripts;
@@ -160,7 +162,7 @@ async function applyScene(scene: OpenDoc): Promise<void> {
 
 /** Puts a component script's own file name where Rive's messages name its copy in the build. */
 const nameScripts = (lines: string[], scripts: string[]) =>
-  lines.map((line) => line.replace(/\bcomponents\/c(\d+)\b/g, (whole, n) => {
+  lines.map((line) => line.replace(/\b(?:rive3d\/)?components\/c(\d+)\b/g, (whole, n) => {
     const file = scripts[Number(n)];
     return file ? relative(projectDir, file) : whole;
   }));
@@ -368,7 +370,8 @@ function assetsPath(path: string): string {
 
 function runRive(args: string[]): Promise<{ code: number; output: string }> {
   return new Promise((resolveRun) => {
-    const proc = spawn("rive", args);
+    // Nothing here can answer a prompt or draw the CLI's file browser.
+    const proc = spawn("rive", args, { env: { ...process.env, RIVE_NO_TUI: "1" } });
     let output = "";
     proc.stdout.on("data", (d) => (output += d));
     proc.stderr.on("data", (d) => (output += d));
@@ -554,6 +557,94 @@ function startLogin(): void {
   };
   proc.on("error", (error) => done(`Could not run rive: ${error.message}`));
   proc.on("exit", () => done());
+}
+
+// --------------------------------------------------------------- rive editor
+//
+// The project's Rive folder is a Rive project linked to a file in the user's
+// Rive account. A push sends the compiled scenes there, to have UI, animation
+// and state machines made around them in the Rive editor; a pull brings that
+// work back into the folder, from where every preview and build includes it.
+
+async function linkedFile(): Promise<{ projectId: number; fileId: number } | null> {
+  const yaml = join(riveFolder(projectDir), "rive.yaml");
+  return existsSync(yaml) ? riveLink(await readFile(yaml, "utf8")) : null;
+}
+
+/** The projects of the current Workspace that a new file can be made in. */
+async function riveProjects(): Promise<Array<{ id: number; name: string }>> {
+  const { output } = await runRive(["ls", "--json"]);
+  const out: Array<{ id: number; name: string }> = [];
+  for (const line of output.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const row = JSON.parse(line);
+      if (row.kind === "project" && row.writable === true) out.push({ id: Number(row.projectId), name: String(row.name) });
+    } catch {
+      // Not a row.
+    }
+  }
+  return out;
+}
+
+async function riveStatus() {
+  const account = await riveAccount();
+  const linked = await linkedFile();
+  return {
+    ...account,
+    login: { running: login.running, lines: login.lines },
+    folder: riveFolder(projectDir),
+    linked,
+    projects: account.signedIn && !linked ? await riveProjects() : [],
+  };
+}
+
+const sceneSizeOnDisk = async () => {
+  const file = join(riveFolder(projectDir), "scene.rml");
+  return existsSync(file) ? markupArtboardSize(await readFile(file, "utf8")) : null;
+};
+
+/**
+ * Brings the Rive file's content into the Rive folder. What the file holds
+ * wins there, which loses nothing: the folder's own content is either made
+ * in Rive or written again by the next compile. Returns what to tell the user.
+ */
+async function pullRive(): Promise<{ ok: boolean; log: string[]; notes: string[] }> {
+  const dir = riveFolder(projectDir);
+  const before = await sceneSizeOnDisk();
+  const { code, output } = await runRive(["pull", dir, "--yes"]);
+  const log = cleanLines(output);
+  if (code !== 0) return { ok: false, log, notes: [] };
+  const notes: string[] = [];
+  // A file the compiler writes that came back different was edited in Rive,
+  // and the next compile writes it over.
+  for (const line of log) {
+    const changed = /^\s*(\S.*?)\s+updated$/.exec(line)?.[1];
+    if (changed && isOwnedFile(changed)) {
+      notes.push(`${changed} was changed in the Rive editor. It is generated from this project, so that change is not kept: make it in the project instead.`);
+    }
+  }
+  // An artboard resized in Rive is the project's render size from then on.
+  const after = await sceneSizeOnDisk();
+  const render = project.manifest.render;
+  if (after && before && (after.width !== before.width || after.height !== before.height) && (after.width !== render.width || after.height !== render.height)) {
+    const manifestFile = join(projectDir, PROJECT_FILE);
+    await writeJson(manifestFile, ProjectManifest.parse({ ...(await readJson(manifestFile, ProjectManifest)), render: { ...render, ...after } }));
+    project = await loadProject(projectDir);
+    notes.push(`The artboard is ${after.width} × ${after.height} in Rive, so the project's render size now is too.`);
+  }
+  if (liveScene) pendingScene ??= liveScene;
+  return { ok: true, log, notes };
+}
+
+/** Compiles the saved scenes of the build list into the Rive folder, keeping what was made in Rive. */
+async function compileRiveFolder(): Promise<string[]> {
+  const skipped: string[] = [];
+  const inputs = await sceneInputs(null, false, skipped);
+  if (skipped.length > 0) throw new HttpError(400, skipped.join("; "));
+  if (inputs.length === 0) throw new HttpError(400, "The project lists no scenes to build. Add one to the build list first.");
+  const dir = riveFolder(projectDir);
+  return (await compileScenes(project, inputs, dir, { source: dir })).warnings;
 }
 
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -812,7 +903,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const started = performance.now();
     try {
       await rm(exportDir, { recursive: true, force: true });
-      const compiled = await compileScenes(project, inputs, exportDir, { name: target.name });
+      const compiled = await compileScenes(project, inputs, exportDir, { name: target.name, source: riveFolder(projectDir) });
       const fileName = `${target.name}.riv`;
       const result = (fields: Record<string, unknown>) => send(res, 200, {
         fileName, outputDir, warnings: compiled.warnings, stats: compiled.stats, properties: compiled.properties,
@@ -853,6 +944,52 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         ok: true, stage: "publish", bytes: file.bytes, pageName,
         log: [...notes, ...publishLines.filter((l) => /^(warning|watermarked)\b/i.test(l))],
       });
+    } finally {
+      buildBusy = false;
+    }
+  }
+
+  if (parts[1] === "rive") {
+    if (req.method === "GET" && !parts[2]) return send(res, 200, await riveStatus());
+    if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
+    const linked = await linkedFile();
+
+    if (parts[2] === "open") {
+      if (!linked) throw new HttpError(400, "The project is not linked to a Rive file yet");
+      const { code, output } = await runRive(["open", String(linked.fileId), "--print"]);
+      const address = /https:\/\/\S+/.exec(output)?.[0];
+      if (code !== 0 || !address) throw new HttpError(502, cleanLines(output).join(" ") || "Rive did not give the file's address");
+      return send(res, 200, { url: address });
+    }
+
+    if (parts[2] !== "link" && parts[2] !== "pull" && parts[2] !== "push") throw new HttpError(404, "Not found");
+    if (!(await riveAccount()).signedIn) throw new HttpError(401, "Not signed in to Rive");
+    if (buildBusy) throw new HttpError(409, "A build is running. Try again when it is done.");
+    buildBusy = true;
+    try {
+      const done = async (ok: boolean, log: string[], notes: string[] = []) =>
+        send(res, 200, { ok, log: log.slice(-30), notes, status: await riveStatus(), project: projectPayload() });
+      const dir = riveFolder(projectDir);
+
+      // The first push makes the file, named after the project, and links the folder to it.
+      if (parts[2] === "link") {
+        if (linked) throw new HttpError(400, "The project is already linked to a Rive file");
+        const { projectId } = JSON.parse((await body(req, 4096)).toString() || "{}");
+        if (!(await riveProjects()).some((p) => p.id === projectId)) throw new HttpError(404, "No such Rive project");
+        const notes = await compileRiveFolder();
+        const { code, output } = await runRive(["push", dir, `--project=${projectId}`, "--name=rive3d: first push"]);
+        if (liveScene) pendingScene ??= liveScene;
+        return done(code === 0, cleanLines(output), notes);
+      }
+
+      if (!linked) throw new HttpError(400, "The project is not linked to a Rive file yet");
+      const pulled = await pullRive();
+      if (parts[2] === "pull" || !pulled.ok) return done(pulled.ok, pulled.log, pulled.notes);
+      // A push replaces what the file holds, so it starts from what the file
+      // holds now: whatever was made in Rive since the last pull is kept.
+      const notes = [...pulled.notes, ...(await compileRiveFolder())];
+      const { code, output } = await runRive(["push", dir, "--yes", "--name=rive3d push"]);
+      return done(code === 0, cleanLines(output), notes);
     } finally {
       buildBusy = false;
     }

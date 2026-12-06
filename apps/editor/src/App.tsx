@@ -3,6 +3,7 @@ import { Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BuildDialog } from "@/BuildDialog";
+import { RiveDialog } from "@/RiveDialog";
 import { MenuBar } from "@/MenuBar";
 import { connectPreview, setPlaying, usePreview } from "@/lib/preview";
 import { Console } from "@/panels/Console";
@@ -55,13 +56,14 @@ function Toolbar() {
   const dirty = useEditor((s) => s.dirty);
   const playing = usePreview((s) => s.playing);
   const [buildOpen, setBuildOpen] = useState(false);
+  const [riveOpen, setRiveOpen] = useState(false);
   const scenes = (project?.assets ?? []).filter((a) => a.type === "scene");
   // A prefab open for editing sits in the list beside the scenes, to get back from.
   const openPrefab = (project?.assets ?? []).find((a) => a.guid === sceneGuid && a.type === "prefab");
 
   return (
     <header className="relative flex h-10 shrink-0 items-center gap-1 border-b bg-[oklch(0.11_0.004_260)] px-2.5">
-      <MenuBar onBuild={() => setBuildOpen(true)} />
+      <MenuBar onBuild={() => setBuildOpen(true)} onRive={() => setRiveOpen(true)} />
       {/* What plays and the button that plays it, as one pair. */}
       <div className="absolute left-1/2 flex -translate-x-1/2 items-center gap-1">
         <select
@@ -79,6 +81,7 @@ function Toolbar() {
         </Button>
       </div>
       {buildOpen && <BuildDialog onClose={() => setBuildOpen(false)} />}
+      {riveOpen && <RiveDialog onClose={() => setRiveOpen(false)} />}
     </header>
   );
 }

@@ -50,6 +50,28 @@ export interface BuildResult {
   properties?: Array<{ name: string; kind: string; direction: "in" | "out" | "both" }>;
 }
 
+export interface RiveStatus {
+  signedIn: boolean;
+  account: string | null;
+  login: { running: boolean; lines: string[] };
+  /** The project's Rive folder, which holds what is made in the Rive editor. */
+  folder: string;
+  /** The Rive file the project is linked to, once it has been pushed. */
+  linked: { projectId: number; fileId: number } | null;
+  /** Where a new file can be made; listed only while there is no link. */
+  projects: Array<{ id: number; name: string }>;
+}
+
+export interface RiveSyncResult {
+  ok: boolean;
+  /** What the Rive CLI printed. */
+  log: string[];
+  /** What the user should know: compile warnings, edits that are not kept. */
+  notes: string[];
+  status: RiveStatus;
+  project: ProjectPayload;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const data = await response.json().catch(() => ({}));
@@ -109,6 +131,14 @@ export const api = {
     request<{ ok: true }>("/api/build/reveal", { method: "POST", body: JSON.stringify({ name }) }),
   setWorkspace: (id: number) =>
     request<{ workspaces: BuildStatus["workspaces"] }>("/api/build/workspace", { method: "POST", body: JSON.stringify({ id }) }),
+  riveStatus: () => request<RiveStatus>("/api/rive"),
+  /** Makes a file in the user's Rive account from the saved scenes and links the project to it. */
+  riveLink: (projectId: number) =>
+    request<RiveSyncResult>("/api/rive/link", { method: "POST", body: JSON.stringify({ projectId }) }),
+  rivePull: () => request<RiveSyncResult>("/api/rive/pull", { method: "POST" }),
+  /** Pulls first, so that what was made in Rive since is not lost. */
+  rivePush: () => request<RiveSyncResult>("/api/rive/push", { method: "POST" }),
+  riveOpen: () => request<{ url: string }>("/api/rive/open", { method: "POST" }),
   startLogin: () => request<{ running: boolean }>("/api/build/login", { method: "POST" }),
   cancelLogin: () => request<{ running: boolean }>("/api/build/login", { method: "DELETE" }),
 };

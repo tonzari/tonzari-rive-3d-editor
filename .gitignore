@@ -5,3 +5,5 @@ build/
 Build/
 *.log
 .DS_Store
+# A shipped example is not linked to anyone's Rive file.
+examples/*/Rive/

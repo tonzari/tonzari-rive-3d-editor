@@ -1,10 +1,12 @@
-// pnpm compile <project-dir> [--scene <ref>] [--out <dir>]
+// pnpm compile <project-dir> [--scene <ref>] [--out <dir>] [--rive]
 // Compiles the project's scenes, or just the one named, to a Rive project
-// and prints where it went.
+// and prints where it went. What the project's Rive folder holds, the UI
+// made in the Rive editor, is built in; --rive brings that folder itself up
+// to date, as is done before a push.
 import { join, resolve } from "node:path";
 import { SceneDoc } from "@rive3d/core";
 import { buildScenes, loadProject, readJson, resolveAssetRef } from "@rive3d/core/project";
-import { compileScenes } from "./index.ts";
+import { compileScenes, riveFolder } from "./index.ts";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -13,6 +15,7 @@ const flag = (name: string) => {
 };
 const sceneRef = flag("--scene");
 const out = flag("--out");
+const intoRive = args.includes("--rive") && args.splice(args.indexOf("--rive"), 1).length > 0;
 const projectDir = resolve(args[0] ?? ".");
 
 const project = await loadProject(projectDir);
@@ -25,6 +28,7 @@ if (assets.length === 0) {
 }
 const scenes = [];
 for (const asset of assets) scenes.push({ name: asset.name, doc: await readJson(asset.file, SceneDoc) });
-const result = await compileScenes(project, scenes, out ? resolve(out) : join(project.dir, ".rive3d", "build"));
+const source = riveFolder(project.dir);
+const result = await compileScenes(project, scenes, intoRive ? source : out ? resolve(out) : join(project.dir, ".rive3d", "build"), { source });
 for (const warning of result.warnings) console.warn("warning:", warning);
 console.log(`${assets.map((a) => a.name).join(", ")}: ${JSON.stringify(result.stats)}\n${result.outDir}`);

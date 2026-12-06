@@ -23,7 +23,7 @@ function Menu({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function MenuBar({ onBuild }: { onBuild: () => void }) {
+export function MenuBar({ onBuild, onRive }: { onBuild: () => void; onRive: () => void }) {
   const dirty = useEditor((s) => s.dirty);
   const importing = useEditor((s) => s.importing);
   const canUndo = useEditor((s) => s.past.length > 0);
@@ -60,6 +60,8 @@ export function MenuBar({ onBuild }: { onBuild: () => void }) {
           <DropdownMenuSeparator />
           <DropdownMenuItem onClick={onBuild}>Build .riv…</DropdownMenuItem>
           <DropdownMenuItem onClick={() => window.open(api.buildTestUrl(), "_blank", "noreferrer")}>Open test page</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={onRive}>Rive editor…</DropdownMenuItem>
         </Menu>
         <Menu label="Edit">
           <DropdownMenuItem disabled={!canUndo} onClick={undo}>

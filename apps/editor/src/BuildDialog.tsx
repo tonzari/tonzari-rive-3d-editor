@@ -12,7 +12,7 @@ import { assetsOfType, buildList, logMessage, setBuildList, useEditor } from "@/
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** Text with its web addresses made into links, for what `rive login` prints. */
-function Linked({ text }: { text: string }) {
+export function Linked({ text }: { text: string }) {
   return (
     <>
       {text.split(/(https:\/\/[^\s]+)/).map((part, i) => (part.startsWith("https://")
@@ -22,7 +22,7 @@ function Linked({ text }: { text: string }) {
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+export function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-baseline gap-3 py-1">
       <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
@@ -31,7 +31,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-const selectClass = "h-6 max-w-full cursor-pointer rounded-sm border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-primary";
+export const selectClass = "h-6 max-w-full cursor-pointer rounded-sm border border-input bg-background px-1.5 text-xs outline-none focus-visible:border-primary";
 
 /** The scenes a build of the project ships, to put in order, add to and take from. */
 function BuildList({ disabled }: { disabled: boolean }) {
