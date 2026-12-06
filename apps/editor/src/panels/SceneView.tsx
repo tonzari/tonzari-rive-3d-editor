@@ -1,17 +1,17 @@
 // The hand-editing view: the open scene drawn with three.js, with orbit
-// navigation and a transform gizmo on the selection. It approximates the
+// navigation, optional fly navigation, and a transform gizmo on the selection. It approximates the
 // runtime's look; the Riv Render panel is the truth.
 import { DEFAULT_LENS, type Entity, MESH_RENDERER, cameraOptics, type SceneDoc, fovFromLens, resolvedProps } from "@rive3d/core";
 import { GizmoHelper, GizmoViewport, Grid, OrbitControls, TransformControls, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { Move3d, Rotate3d, Scaling } from "lucide-react";
+import { Move3d, Plane, Rotate3d, Scaling } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { assetUrl } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
-  ASSET_DRAG_TYPE, type GizmoMode, applyAsset, componentDef, loadLens, loadMaterial, resolveAsset, select, setGizmo, setTransform,
+  ASSET_DRAG_TYPE, type GizmoMode, applyAsset, componentDef, loadLens, loadMaterial, resolveAsset, select, setFly, setGizmo, setTransform,
   useEditor,
 } from "@/store/editor";
 
@@ -224,6 +224,128 @@ function SceneContents() {
   );
 }
 
+/** Movement of each fly key: x and z along the camera's axes, y along the world's. */
+const FLY_KEYS: Record<string, [number, number, number]> = {
+  KeyW: [0, 0, -1], KeyS: [0, 0, 1], KeyA: [-1, 0, 0], KeyD: [1, 0, 0], KeyQ: [0, -1, 0], KeyE: [0, 1, 0],
+};
+const FLY_SPEED = 5;
+const FLY_BOOST = 3;
+const LOOK_SPEED = 0.0025;
+const PITCH_LIMIT = Math.PI / 2 - 0.01;
+/** Orbit navigation without the right-button pan, which flying takes over. */
+const FLY_MOUSE_BUTTONS = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY };
+const ORBIT_MOUSE_BUTTONS = { ...FLY_MOUSE_BUTTONS, RIGHT: THREE.MOUSE.PAN };
+
+/**
+ * Flying, as game editors have it: while the right mouse button is held the
+ * mouse looks around and WASD moves, Q and E go down and up, Shift goes faster
+ * and the wheel changes the speed. The orbit controls rest for the duration.
+ */
+function FlyNavigation() {
+  const camera = useThree((s) => s.camera);
+  const dom = useThree((s) => s.gl.domElement);
+  const controls = useThree((s) => s.controls) as unknown as { enabled: boolean; target: THREE.Vector3; update(): void } | null;
+  const flight = useRef<{ keys: Set<string>; pivot: number } | null>(null);
+  const speed = useRef(FLY_SPEED);
+
+  useEffect(() => {
+    if (!controls) return;
+    const look = new THREE.Euler(0, 0, 0, "YXZ");
+    const start = (event: PointerEvent) => {
+      if (event.button !== 2 || flight.current) return;
+      // Keys are for flying now, not for a field that was being typed in.
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      flight.current = { keys: new Set(), pivot: camera.position.distanceTo(controls.target) };
+      controls.enabled = false;
+      // Locked, the pointer cannot run into the edge of the screen. Looking works without it too.
+      try {
+        dom.setPointerCapture(event.pointerId);
+        void Promise.resolve(dom.requestPointerLock()).catch(() => undefined);
+      } catch { /* Not available here. */ }
+    };
+    const stop = () => {
+      if (!flight.current) return;
+      // Orbiting carries on about a point as far ahead as its pivot was before.
+      controls.target.copy(camera.position).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(flight.current.pivot));
+      flight.current = null;
+      controls.enabled = true;
+      controls.update();
+      if (document.pointerLockElement === dom) document.exitPointerLock();
+    };
+    const onUp = (event: PointerEvent) => {
+      if (event.button === 2) stop();
+    };
+    const onMove = (event: PointerEvent) => {
+      if (!flight.current) return;
+      look.setFromQuaternion(camera.quaternion);
+      look.y -= event.movementX * LOOK_SPEED;
+      look.x = THREE.MathUtils.clamp(look.x - event.movementY * LOOK_SPEED, -PITCH_LIMIT, PITCH_LIMIT);
+      look.z = 0;
+      camera.quaternion.setFromEuler(look);
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!flight.current) return;
+      event.preventDefault();
+      speed.current = THREE.MathUtils.clamp(speed.current * Math.exp(-event.deltaY * 0.002), 0.2, 200);
+    };
+    // Capturing, so a fly key does not also reach the editor's shortcuts (W, E).
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!flight.current || event.metaKey || event.ctrlKey) return;
+      flight.current.keys.add(event.code);
+      if (event.code in FLY_KEYS) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => flight.current?.keys.delete(event.code);
+    const onContextMenu = (event: Event) => event.preventDefault();
+
+    dom.addEventListener("pointerdown", start);
+    dom.addEventListener("pointermove", onMove);
+    dom.addEventListener("pointerup", onUp);
+    dom.addEventListener("pointercancel", stop);
+    dom.addEventListener("wheel", onWheel, { passive: false });
+    dom.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", stop);
+    return () => {
+      stop();
+      dom.removeEventListener("pointerdown", start);
+      dom.removeEventListener("pointermove", onMove);
+      dom.removeEventListener("pointerup", onUp);
+      dom.removeEventListener("pointercancel", stop);
+      dom.removeEventListener("wheel", onWheel);
+      dom.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", stop);
+    };
+  }, [camera, dom, controls]);
+
+  const move = useMemo(() => new THREE.Vector3(), []);
+  useFrame((_, delta) => {
+    const keys = flight.current?.keys;
+    if (!keys?.size) return;
+    let rise = 0;
+    move.set(0, 0, 0);
+    for (const code of keys) {
+      const axis = FLY_KEYS[code];
+      if (!axis) continue;
+      move.x += axis[0];
+      move.z += axis[2];
+      rise += axis[1];
+    }
+    move.applyQuaternion(camera.quaternion);
+    move.y += rise;
+    if (move.lengthSq() === 0) return;
+    const boost = keys.has("ShiftLeft") || keys.has("ShiftRight") ? FLY_BOOST : 1;
+    // A long frame, as after a stall, should not throw the camera across the scene.
+    camera.position.addScaledVector(move.normalize(), speed.current * boost * Math.min(delta, 0.1));
+  });
+  return null;
+}
+
 const GIZMOS: Array<{ mode: GizmoMode; icon: typeof Move3d; label: string; key: string }> = [
   { mode: "translate", icon: Move3d, label: "Move", key: "W" },
   { mode: "rotate", icon: Rotate3d, label: "Rotate", key: "E" },
@@ -234,7 +356,7 @@ const GIZMOS: Array<{ mode: GizmoMode; icon: typeof Move3d; label: string; key: 
 function GizmoPicker() {
   const gizmo = useEditor((s) => s.gizmo);
   return (
-    <div className="absolute top-2 left-2 z-10 flex gap-0.5 rounded-md border bg-panel/90 p-0.5 shadow-sm">
+    <div className="flex gap-0.5 rounded-md border bg-panel/90 p-0.5 shadow-sm">
       {GIZMOS.map(({ mode, icon: Icon, label, key }) => (
         <Button
           key={mode}
@@ -253,7 +375,30 @@ function GizmoPicker() {
   );
 }
 
+const FLY_HELP = "Hold the right mouse button to look, W A S D to move, Q and E for down and up, Shift to go faster, wheel to change speed";
+
+/** Whether the right mouse button flies. */
+function FlyToggle() {
+  const fly = useEditor((s) => s.fly);
+  return (
+    <div className="flex rounded-md border bg-panel/90 p-0.5 shadow-sm">
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label="Fly navigation"
+        aria-pressed={fly}
+        title={`Fly navigation. ${FLY_HELP}.`}
+        className={cn(fly && "bg-accent text-foreground")}
+        onClick={() => setFly(!fly)}
+      >
+        <Plane />
+      </Button>
+    </div>
+  );
+}
+
 export function SceneView() {
+  const fly = useEditor((s) => s.fly);
   return (
     <div
       className="relative h-full w-full"
@@ -270,12 +415,21 @@ export function SceneView() {
         <Grid infiniteGrid cellSize={1} sectionSize={5} cellColor="#3a3d44" sectionColor="#50545c" fadeDistance={60} position={[0, -0.001, 0]} />
         <SelectionBox />
         <Gizmo />
-        <OrbitControls makeDefault target={[0, 1, 0]} />
+        <OrbitControls makeDefault target={[0, 1, 0]} mouseButtons={fly ? FLY_MOUSE_BUTTONS : ORBIT_MOUSE_BUTTONS} />
+        {fly && <FlyNavigation />}
         <GizmoHelper alignment="top-right" margin={[56, 56]}>
           <GizmoViewport labelColor="#111" axisHeadScale={0.9} />
         </GizmoHelper>
       </Canvas>
-      <GizmoPicker />
+      <div className="absolute top-2 left-2 z-10 flex gap-1.5">
+        <GizmoPicker />
+        <FlyToggle />
+      </div>
+      {fly && (
+        <div className="pointer-events-none absolute bottom-2 left-2 z-10 rounded-md border bg-panel/90 px-2 py-1 text-xs text-muted-foreground shadow-sm">
+          Fly: hold right mouse · WASD move · Q/E down/up · Shift faster · wheel speed
+        </div>
+      )}
     </div>
   );
 }

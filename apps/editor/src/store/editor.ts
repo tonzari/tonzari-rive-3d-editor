@@ -43,6 +43,8 @@ interface EditorState {
   selectedId: string | null;
   dirty: boolean;
   gizmo: GizmoMode;
+  /** The scene view flies with the right mouse button held, where it would pan. */
+  fly: boolean;
   past: SceneDoc[];
   future: SceneDoc[];
   log: LogEntry[];
@@ -54,13 +56,14 @@ interface EditorState {
 }
 
 const HISTORY_LIMIT = 100;
+const FLY_KEY = "rive3d.sceneView.fly";
 let lastEditKey: string | null = null;
 let lastEditTime = 0;
 
 export const useEditor = create<EditorState>(() => ({
   project: null, assetIndex: new Map(), materials: {}, lenses: {}, prefabs: {}, sceneGuid: null, docType: "scene",
   scene: null, view: null, origins: new Map(), selectedId: null,
-  dirty: false, gizmo: "translate", past: [], future: [], log: [], error: null,
+  dirty: false, gizmo: "translate", fly: localStorage.getItem(FLY_KEY) === "1", past: [], future: [], log: [], error: null,
   browsing: "project", importing: false,
 }));
 
@@ -279,6 +282,10 @@ useEditor.subscribe(() => {
 export const browsePackage = (name: string) => set({ browsing: name });
 
 export const setGizmo = (gizmo: GizmoMode) => set({ gizmo });
+export const setFly = (fly: boolean) => {
+  localStorage.setItem(FLY_KEY, fly ? "1" : "0");
+  set({ fly });
+};
 
 const emptyTransform = (): Transform => ({ position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] });
 
