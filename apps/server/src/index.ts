@@ -17,7 +17,7 @@ import {
 } from "@rive3d/core";
 import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
 import { RiveSession } from "./rive.ts";
-import { testPage } from "./testPage.ts";
+import { emptyTestPage, testPage } from "./testPage.ts";
 
 const PORT = Number(process.env.PORT ?? 5174);
 const projectDir = resolve(process.argv[2] ?? process.env.RIVE3D_PROJECT ?? "../../examples/demo-project");
@@ -575,11 +575,19 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   // A built file in the test page: a container to resize, and everything an
   // app could reach in it.
-  if (req.method === "GET" && parts[1] === "build" && parts[2] === "test" && parts[3]) {
-    const file = (await builtFiles()).find((f) => f.name === parts[3]);
-    if (!file || !/^[\w.-]+\.riv$/.test(file.name)) throw new HttpError(404, "No such build");
+  // Without a name it is the newest build, so the page can be opened at any time.
+  if (req.method === "GET" && parts[1] === "build" && parts[2] === "test") {
+    const files = (await builtFiles()).filter((f) => /^[\w.-]+\.riv$/.test(f.name));
+    const file = parts[3] ? files.find((f) => f.name === parts[3]) : files[0];
+    if (parts[3] && !file) throw new HttpError(404, "No such build");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    if (!file) {
+      res.end(emptyTestPage());
+      return;
+    }
     res.end(testPage({
+      built: file.modified,
+      files: files.map((f) => f.name),
       fileName: file.name,
       fileUrl: `/api/build/page/${encodeURIComponent(file.name)}`,
       runtime: WEB_RUNTIME,

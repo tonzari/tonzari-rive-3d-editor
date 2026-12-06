@@ -92,7 +92,8 @@ export const api = {
   buildFileUrl: (name: string) => `/api/build/file/${encodeURIComponent(name)}`,
   buildPageUrl: (name: string) => `/api/build/page/${encodeURIComponent(name)}`,
   /** The page that plays a built file in a resizable container, beside what an app can reach in it. */
-  buildTestUrl: (name: string) => `/api/build/test/${encodeURIComponent(name)}`,
+  /** Without a name, the newest build. */
+  buildTestUrl: (name?: string) => `/api/build/test${name ? `/${encodeURIComponent(name)}` : ""}`,
   revealBuild: (name: string) =>
     request<{ ok: true }>("/api/build/reveal", { method: "POST", body: JSON.stringify({ name }) }),
   setWorkspace: (id: number) =>
