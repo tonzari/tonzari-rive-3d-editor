@@ -2,21 +2,22 @@
 // files, the compiler, and the headless Rive process that renders the riv
 // view. HTTP serves the project and its assets; the WebSocket carries live
 // scene edits one way and rendered frames the other.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, normalize, resolve } from "node:path";
+import { dirname, join, normalize, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
-import { compileScene } from "@rive3d/compiler";
+import { type HostProperty, type SceneInput, compileScenes, riveName } from "@rive3d/compiler";
 import {
   ASSETS_DIR, AssetMeta, META_SUFFIX, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc, ProjectManifest,
   SceneDoc, assetTypeOf,
 } from "@rive3d/core";
-import { type Project, loadProject, readJson, writeJson } from "@rive3d/core/project";
+import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
 import { RiveSession } from "./rive.ts";
+import { testPage } from "./testPage.ts";
 
 const PORT = Number(process.env.PORT ?? 5174);
 const projectDir = resolve(process.argv[2] ?? process.env.RIVE3D_PROJECT ?? "../../examples/demo-project");
@@ -34,8 +35,13 @@ const framePath = join(frameDir, "frame.png");
 
 const clients = new Set<WebSocket>();
 let rive: RiveSession | null = null;
-let pendingScene: SceneDoc | null = null;
-let liveScene: SceneDoc | null = null;
+/** The document open in the editor, as it stands there, and the asset it is. */
+interface OpenDoc {
+  doc: SceneDoc;
+  guid: string | null;
+}
+let pendingScene: OpenDoc | null = null;
+let liveScene: OpenDoc | null = null;
 let playing = false;
 let wantFrame = false;
 
@@ -48,17 +54,45 @@ function broadcast(data: string | Buffer): void {
   }
 }
 
+/**
+ * The scenes of a riv: the build list read from disk, except that the open
+ * document stands in for its own file. With `openFirst`, as in the preview,
+ * the open one leads whether the list has it or not, so the riv starts in it.
+ */
+async function sceneInputs(open: OpenDoc | null, openFirst: boolean, warnings: string[]): Promise<SceneInput[]> {
+  const openAsset = open?.guid ? project.assets.get(open.guid) : undefined;
+  const inputs: SceneInput[] = [];
+  // A prefab being edited is previewed alone.
+  if (open && openFirst) inputs.push({ name: openAsset?.name ?? "Scene", doc: open.doc });
+  if (open && openFirst && openAsset?.type !== "scene") return inputs;
+  for (const asset of buildScenes(project)) {
+    if (open && asset.guid === open.guid) {
+      if (!openFirst) inputs.push({ name: asset.name, doc: open.doc });
+      continue;
+    }
+    try {
+      inputs.push({ name: asset.name, doc: await readJson(asset.file, SceneDoc) });
+    } catch (error) {
+      warnings.push(`${asset.name} is left out: ${(error as Error).message}`);
+    }
+  }
+  return inputs;
+}
+
 /** Compiles the scene and loads it into the Rive process, starting one if needed. */
-async function applyScene(scene: SceneDoc): Promise<void> {
+async function applyScene(scene: OpenDoc): Promise<void> {
   const started = performance.now();
   let ok = false;
   let warnings: string[] = [];
   let errors: string[] = [];
   let stats: unknown = null;
+  let scripts: string[] = [];
   try {
-    const result = await compileScene(project, scene, buildDir);
-    warnings = result.warnings;
+    const skipped: string[] = [];
+    const result = await compileScenes(project, await sceneInputs(scene, true, skipped), buildDir);
+    warnings = [...skipped, ...result.warnings];
     stats = result.stats;
+    scripts = result.scripts;
     if (!rive || rive.exited) {
       rive = new RiveSession(buildDir, project.manifest.render);
       const mark = rive.mark();
@@ -78,8 +112,17 @@ async function applyScene(scene: SceneDoc): Promise<void> {
     errors = [(error as Error).message];
   }
   liveScene = scene;
+  warnings = nameScripts(warnings, scripts);
+  errors = nameScripts(errors, scripts);
   broadcast(JSON.stringify({ type: "compiled", ok, ms: performance.now() - started, warnings, errors, stats }));
 }
+
+/** Puts a component script's own file name where Rive's messages name its copy in the build. */
+const nameScripts = (lines: string[], scripts: string[]) =>
+  lines.map((line) => line.replace(/\bcomponents\/c(\d+)\b/g, (whole, n) => {
+    const file = scripts[Number(n)];
+    return file ? relative(projectDir, file) : whole;
+  }));
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -197,6 +240,188 @@ function runRive(args: string[]): Promise<{ code: number; output: string }> {
   });
 }
 
+// --------------------------------------------------------------------- build
+//
+// A .riv that runs outside the CLI has its scripts compiled and signed by
+// Rive, which takes a signed-in session. Everything short of that, the
+// check, runs without one.
+
+/** The build has a Rive project of its own, so it never disturbs the preview's. */
+const exportDir = join(projectDir, ".rive3d", "export");
+const outputDir = join(projectDir, "Build");
+let buildBusy = false;
+
+const cleanLines = (output: string) =>
+  output.split("\n").map((l) => l.replace(/^\[[\d:.]+\]\s*/, "").trimEnd()).filter(Boolean);
+
+async function riveAccount(): Promise<{ signedIn: boolean; account: string | null }> {
+  const { code, output } = await runRive(["whoami"]);
+  return { signedIn: code === 0, account: code === 0 ? cleanLines(output).join(" ") : null };
+}
+
+interface Workspace {
+  id: number;
+  name: string;
+  /** False where the account can only view, so cannot publish. */
+  writable: boolean;
+  current: boolean;
+}
+
+/**
+ * The Workspaces of the signed-in account. A build counts against the
+ * current one, and its plan decides the watermark. The choice is the
+ * CLI's, shared by every project on this machine.
+ */
+async function riveWorkspaces(): Promise<Workspace[]> {
+  const { output } = await runRive(["workspace", "--json"]);
+  const out: Workspace[] = [];
+  for (const line of output.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const row = JSON.parse(line);
+      if (row.kind !== "workspace") continue;
+      out.push({ id: Number(row.workspaceId), name: String(row.name), writable: row.writable === true, current: row.current === true });
+    } catch {
+      // Not a row.
+    }
+  }
+  return out;
+}
+
+/** Whether a build knows which Workspace it counts against. */
+const workspaceSettled = (all: Workspace[]) =>
+  all.some((w) => w.current) || all.filter((w) => w.writable).length === 1;
+
+async function builtFiles(): Promise<Array<{ name: string; bytes: number; modified: number }>> {
+  if (!existsSync(outputDir)) return [];
+  const out = [];
+  for (const name of await readdir(outputDir)) {
+    if (!name.endsWith(".riv")) continue;
+    const info = await stat(join(outputDir, name));
+    out.push({ name, bytes: info.size, modified: info.mtimeMs });
+  }
+  return out.sort((a, b) => b.modified - a.modified);
+}
+
+/** The web runtime release the example page loads; GPU canvas support in it is still marked experimental. */
+const WEB_RUNTIME = "2.57.1";
+
+/**
+ * A page that plays a built riv: the smallest working embed, written beside
+ * the file as something to copy from. It has to be served over http, since
+ * a page opened from disk cannot fetch the riv.
+ */
+function examplePage(fileName: string, title: string, properties: HostProperty[]): string {
+  const example = properties.find((p) => p.direction === "in" && p.kind === "number");
+  const event = properties.find((p) => p.direction === "out");
+  const kinds = { number: "number", boolean: "boolean", string: "string", color: "color", trigger: "trigger" };
+  const surface = properties.map((p) => `  //   ${p.name}: ${kinds[p.kind]}${
+    p.direction === "out" ? ", fired by the scene" : p.direction === "both" ? ", the current scene; set it to change scene" : ""}`);
+  const { width, height } = project.manifest.render;
+  const escaped = title.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escaped}</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #111; }
+  body { display: grid; place-items: center; }
+  canvas { width: min(100vw, calc(100vh * ${width} / ${height})); aspect-ratio: ${width} / ${height}; outline: none; }
+</style>
+<canvas id="scene" width="${width}" height="${height}" tabindex="0"></canvas>
+<script src="https://unpkg.com/@rive-app/webgl2@${WEB_RUNTIME}"></script>
+<script>
+  const canvas = document.getElementById("scene");
+  const scene = new rive.Rive({
+    src: ${JSON.stringify(fileName)},
+    canvas,
+    autoplay: true,
+    stateMachine: "Scene",
+    // The scene is 3D drawn by script on a GPU canvas. Without this the
+    // file loads and shows only its background.
+    enableGPUCanvas: true,
+    // Binds the file's view model, which is how this page reaches into the
+    // scene. Its properties:
+${surface.join("\n")}
+    autoBind: true,
+    onLoad: () => {
+      scene.resizeDrawingSurfaceToCanvas();
+      const data = scene.viewModelInstance;
+      // data.string("scene").value = "Another Scene";${example ? `
+      // data.number(${JSON.stringify(example.name)}).value = 1;` : ""}${event ? `
+      // data.trigger(${JSON.stringify(event.name)}).on(() => console.log(${JSON.stringify(event.name)}));` : ""}
+      window.sceneData = data;
+    },
+  });
+  addEventListener("resize", () => scene.resizeDrawingSurfaceToCanvas());
+  // Keys go to the scene while the canvas has focus; a click gives it.
+  canvas.focus();
+</script>
+</html>
+`;
+}
+
+/**
+ * What a build request asks for, and the file it is written to: the whole
+ * project, which is every scene of its build list in one riv, or the one
+ * scene named, alone in a riv called after it.
+ */
+function buildTarget(sceneGuid: unknown, whole: boolean): { title: string; name: string; scene: string | null } {
+  const base = riveName(project.manifest.name);
+  if (whole) return { title: project.manifest.name, name: base, scene: null };
+  const asset = typeof sceneGuid === "string" ? project.assets.get(sceneGuid) : undefined;
+  if (!asset || asset.type !== "scene") throw new HttpError(400, "No such scene");
+  return { title: `${project.manifest.name}: ${asset.name}`, name: `${base}_${riveName(asset.name)}`, scene: asset.guid };
+}
+
+/** Writes the build list as guids, which survive a file being renamed. */
+async function writeBuildScenes(guids: string[]): Promise<void> {
+  const manifestFile = join(projectDir, PROJECT_FILE);
+  const manifest = await readJson(manifestFile, ProjectManifest);
+  if (JSON.stringify(manifest.scenes) === JSON.stringify(guids)) return;
+  await writeJson(manifestFile, { ...manifest, scenes: guids });
+}
+
+/** The extensions that make a file the kind of asset it is: `.scene.json`, `.glb`. */
+const assetExtension = (fileName: string) => /(\.(scene|material|prefab|component)\.json|\.[^.]+)$/i.exec(fileName)?.[0] ?? "";
+
+function checkedName(name: unknown): string {
+  const clean = typeof name === "string" ? name.trim() : "";
+  if (!clean || clean.startsWith(".") || /[\/\\:*?"<>|\x00-\x1f]/.test(clean) || clean.length > 120) {
+    throw new HttpError(400, "That is not a name a file can have");
+  }
+  return clean;
+}
+
+// `rive login` prints an address and a code and waits for the browser; the
+// editor shows what it prints.
+const login: { proc: ChildProcess | null; lines: string[]; running: boolean } = { proc: null, lines: [], running: false };
+
+function startLogin(): void {
+  if (login.running) return;
+  const proc = spawn("rive", ["login"], { stdio: ["ignore", "pipe", "pipe"] });
+  login.proc = proc;
+  login.lines = [];
+  login.running = true;
+  const take = (data: Buffer) => {
+    login.lines.push(...cleanLines(data.toString().replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")));
+    login.lines = login.lines.slice(-40);
+  };
+  proc.stdout!.on("data", take);
+  proc.stderr!.on("data", take);
+  const timeout = setTimeout(() => proc.kill(), 10 * 60 * 1000);
+  const done = (line?: string) => {
+    if (login.proc !== proc) return;
+    clearTimeout(timeout);
+    if (line) login.lines.push(line);
+    login.running = false;
+    login.proc = null;
+  };
+  proc.on("error", (error) => done(`Could not run rive: ${error.message}`));
+  proc.on("exit", () => done());
+}
+
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -220,10 +445,55 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       res.end(await readFile(asset.file));
       return;
     }
-    if (req.method === "PUT") {
+    if (req.method === "PUT" && !parts[3]) {
       if (asset.package !== PROJECT_PACKAGE) throw new HttpError(403, "Package assets are read-only");
       await writeFile(asset.file, checkedContent(asset.file, await body(req)));
+      // The preview is built from files too: a prefab or a material it uses.
+      if (liveScene && asset.guid !== liveScene.guid) pendingScene ??= liveScene;
       return send(res, 200, { ok: true });
+    }
+
+    // Renaming, copying and deleting a file of the project's own. The guid
+    // stays with a renamed file, so whatever refers to it still does.
+    const action = req.method === "DELETE" && !parts[3] ? "delete" : req.method === "POST" ? parts[3] : undefined;
+    if (action === "rename" || action === "duplicate" || action === "delete") {
+      if (asset.package !== PROJECT_PACKAGE) throw new HttpError(403, "Package assets are read-only");
+      if (asset.type === "component") throw new HttpError(400, "Components are edited as files");
+      const listed = buildScenes(project).map((a) => a.guid);
+      const fileName = asset.file.split(/[\\/]/).pop()!;
+      const extension = assetExtension(fileName);
+      let guid: string | null = asset.guid;
+      if (action === "delete") {
+        await rm(asset.file, { force: true });
+        await rm(asset.file + META_SUFFIX, { force: true });
+        await writeBuildScenes(listed.filter((g) => g !== asset.guid));
+        guid = null;
+      } else if (action === "rename") {
+        const { name } = JSON.parse((await body(req, 4096)).toString() || "{}");
+        const target = join(dirname(asset.file), checkedName(name) + extension);
+        if (target !== asset.file) {
+          // On a file system that ignores case, a change of case alone is the same file.
+          if (existsSync(target) && target.toLowerCase() !== asset.file.toLowerCase()) {
+            throw new HttpError(409, `There is already a ${checkedName(name)}${extension} there`);
+          }
+          await rename(asset.file, target);
+          await rename(asset.file + META_SUFFIX, target + META_SUFFIX);
+        }
+        await writeBuildScenes(listed);
+      } else {
+        const stem = fileName.slice(0, fileName.length - extension.length);
+        let target = "";
+        for (let n = 1; ; n++) {
+          target = join(dirname(asset.file), `${stem} Copy${n > 1 ? ` ${n}` : ""}${extension}`);
+          if (!existsSync(target)) break;
+        }
+        await copyFile(asset.file, target);
+        guid = randomUUID();
+        await writeJson(target + META_SUFFIX, { guid, ...(asset.source ? { source: asset.source } : {}) } satisfies AssetMeta);
+      }
+      project = await loadProject(projectDir);
+      if (liveScene) pendingScene ??= liveScene;
+      return send(res, 200, { guid, project: projectPayload() });
     }
   }
 
@@ -262,19 +532,160 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "POST" && parts[1] === "manifest") {
     const manifestFile = join(projectDir, PROJECT_FILE);
     const patch = JSON.parse((await body(req)).toString("utf8"));
+    if (Array.isArray(patch.scenes)) {
+      // Kept as guids, each scene once, and only scenes that exist.
+      const guids = patch.scenes.map((ref: unknown) => resolveAssetRef(project, ref)).filter((a: { type: string } | undefined) => a?.type === "scene").map((a: { guid: string }) => a.guid);
+      patch.scenes = [...new Set(guids)];
+    }
     await writeJson(manifestFile, ProjectManifest.parse({ ...(await readJson(manifestFile, ProjectManifest)), ...patch }));
     project = await loadProject(projectDir);
+    if (liveScene) pendingScene ??= liveScene;
     return send(res, 200, projectPayload());
   }
 
-  // Ships the scene that is live in the preview as a signed .riv.
-  if (req.method === "POST" && parts[1] === "build") {
-    if (!liveScene) throw new HttpError(409, "No scene is open");
-    const out = join(projectDir, "Build");
-    await compileScene(project, liveScene, buildDir);
-    const { code, output } = await runRive([buildDir, "--publish", `--output-dir=${out}`]);
-    const lines = output.split("\n").map((l) => l.replace(/^\[[\d:.]+\]\s*/, "")).filter(Boolean);
-    return send(res, 200, { ok: code === 0, outputDir: out, log: lines.slice(-12) });
+  if (parts[1] === "build" && parts[2] === "login") {
+    if (req.method === "POST") startLogin();
+    else if (req.method === "DELETE") login.proc?.kill();
+    else throw new HttpError(405, "Method not allowed");
+    return send(res, 200, { running: login.running });
+  }
+
+  if (req.method === "POST" && parts[1] === "build" && parts[2] === "workspace") {
+    const { id } = JSON.parse((await body(req, 4096)).toString() || "{}");
+    const workspace = (await riveWorkspaces()).find((w) => w.id === id);
+    if (!workspace) throw new HttpError(404, "No such Workspace");
+    if (!workspace.writable) throw new HttpError(403, `You can only view ${workspace.name}, not publish from it`);
+    const { code, output } = await runRive(["workspace", String(workspace.id)]);
+    if (code !== 0) throw new HttpError(502, cleanLines(output).join(" ") || "Rive did not switch Workspace");
+    return send(res, 200, { workspaces: await riveWorkspaces() });
+  }
+
+  // The Build folder over http, for trying the example page in a browser.
+  if (req.method === "GET" && parts[1] === "build" && parts[2] === "page" && parts[3]) {
+    const match = /^[\w.-]+\.(riv|html)$/.exec(parts[3]);
+    const file = join(outputDir, parts[3]);
+    if (!match || parts[3].includes("..") || !existsSync(file)) throw new HttpError(404, "No such file");
+    res.writeHead(200, {
+      "content-type": match[1] === "html" ? "text/html; charset=utf-8" : "application/octet-stream",
+      "cache-control": "no-cache",
+    });
+    res.end(await readFile(file));
+    return;
+  }
+
+  // A built file in the test page: a container to resize, and everything an
+  // app could reach in it.
+  if (req.method === "GET" && parts[1] === "build" && parts[2] === "test" && parts[3]) {
+    const file = (await builtFiles()).find((f) => f.name === parts[3]);
+    if (!file || !/^[\w.-]+\.riv$/.test(file.name)) throw new HttpError(404, "No such build");
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" });
+    res.end(testPage({
+      fileName: file.name,
+      fileUrl: `/api/build/page/${encodeURIComponent(file.name)}`,
+      runtime: WEB_RUNTIME,
+      ...project.manifest.render,
+      scenes: buildScenes(project).map((a) => a.name),
+    }));
+    return;
+  }
+
+  if (req.method === "GET" && parts[1] === "build" && parts[2] === "file" && parts[3]) {
+    const file = (await builtFiles()).find((f) => f.name === parts[3]);
+    if (!file) throw new HttpError(404, "No such build");
+    res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-disposition": `attachment; filename="${file.name}"`,
+    });
+    res.end(await readFile(join(outputDir, file.name)));
+    return;
+  }
+
+  // Shows a built file in the system's file manager.
+  if (req.method === "POST" && parts[1] === "build" && parts[2] === "reveal") {
+    const { name } = JSON.parse((await body(req, 4096)).toString() || "{}");
+    const file = (await builtFiles()).find((f) => f.name === name);
+    if (!file) throw new HttpError(404, "No such build");
+    if (process.platform === "darwin") spawn("open", ["-R", join(outputDir, file.name)], { stdio: "ignore" });
+    else if (process.platform === "win32") spawn("explorer", [outputDir], { stdio: "ignore" });
+    else spawn("xdg-open", [outputDir], { stdio: "ignore" });
+    return send(res, 200, { ok: true });
+  }
+
+  if (req.method === "GET" && parts[1] === "build" && !parts[2]) {
+    const target = url.searchParams.has("scene") || url.searchParams.has("project")
+      ? buildTarget(url.searchParams.get("scene"), url.searchParams.has("project")) : null;
+    const account = await riveAccount();
+    return send(res, 200, {
+      ...account,
+      workspaces: account.signedIn ? await riveWorkspaces() : [],
+      outputDir,
+      fileName: target ? `${target.name}.riv` : null,
+      files: await builtFiles(),
+      login: { running: login.running, lines: login.lines },
+    });
+  }
+
+  // Builds the scene the editor sends, as it stands there, saved or not.
+  // `check` stops after the local build, which needs no account.
+  if (req.method === "POST" && parts[1] === "build" && !parts[2]) {
+    const request = JSON.parse((await body(req)).toString());
+    const open: OpenDoc | null = request.scene ? { doc: SceneDoc.parse(request.scene), guid: String(request.sceneGuid ?? "") } : null;
+    const target = buildTarget(request.sceneGuid, request.project === true);
+    const skipped: string[] = [];
+    const inputs = target.scene === null
+      ? await sceneInputs(open, false, skipped)
+      : [{ name: project.assets.get(target.scene)!.name, doc: open?.guid === target.scene ? open.doc : await readJson(project.assets.get(target.scene)!.file, SceneDoc) }];
+    if (skipped.length > 0) throw new HttpError(400, skipped.join("; "));
+    if (inputs.length === 0) throw new HttpError(400, "The project lists no scenes to build. Add one to the build list first.");
+    if (buildBusy) throw new HttpError(409, "A build is already running");
+    buildBusy = true;
+    const started = performance.now();
+    try {
+      await rm(exportDir, { recursive: true, force: true });
+      const compiled = await compileScenes(project, inputs, exportDir, { name: target.name });
+      const fileName = `${target.name}.riv`;
+      const result = (fields: Record<string, unknown>) => send(res, 200, {
+        fileName, outputDir, warnings: compiled.warnings, stats: compiled.stats, properties: compiled.properties,
+        scenes: inputs.map((input) => input.name),
+        ms: Math.round(performance.now() - started), ...fields,
+      });
+
+      // A headless frame proves the riv builds, starts and draws, and
+      // reports the size it will be.
+      const shot = join(frameDir, "check.png");
+      const check = await runRive([exportDir, `--screenshot=${shot}`, "--advance=1"]);
+      const checkLines = nameScripts(cleanLines(check.output), compiled.scripts);
+      const built = /built \((\d+) bytes/.exec(check.output);
+      const failed = check.code !== 0 || !built || /\b[1-9]\d* errors\b/.test(check.output);
+      if (failed) return result({ ok: false, stage: "check", log: checkLines.slice(-30) });
+      const notes = checkLines.filter((l) => /^warning\b/i.test(l));
+      if (request.check) return result({ ok: true, stage: "check", bytes: Number(built[1]), log: notes });
+
+      if (!(await riveAccount()).signedIn) {
+        return result({ ok: false, stage: "account", log: ["Not signed in to Rive."] });
+      }
+      if (!workspaceSettled(await riveWorkspaces())) {
+        return result({ ok: false, stage: "workspace", log: ["No Workspace is chosen."] });
+      }
+      await mkdir(outputDir, { recursive: true });
+      const publish = await runRive([exportDir, "--publish", `--output-dir=${relative(exportDir, outputDir)}`]);
+      const publishLines = cleanLines(publish.output);
+      const file = (await builtFiles()).find((f) => f.name === fileName);
+      // A publish that goes wrong writes nothing, so an old file is no proof.
+      // Exit 10: Rive could not tell which Workspace the build counts against.
+      if (publish.code === 10) return result({ ok: false, stage: "workspace", log: publishLines.slice(-30) });
+      if (publish.code !== 0 || !file || file.modified < Date.now() - (performance.now() - started) - 2000) {
+        return result({ ok: false, stage: "publish", log: publishLines.slice(-30) });
+      }
+      const pageName = `${target.name}.html`;
+      await writeFile(join(outputDir, pageName), examplePage(fileName, target.title, compiled.properties));
+      return result({
+        ok: true, stage: "publish", bytes: file.bytes, pageName,
+        log: [...notes, ...publishLines.filter((l) => /^(warning|watermarked)\b/i.test(l))],
+      });
+    } finally {
+      buildBusy = false;
+    }
   }
 
   throw new HttpError(404, "Not found");
@@ -297,7 +708,7 @@ wss.on("connection", (ws) => {
     try {
       const msg = JSON.parse(raw.toString());
       if (msg.type === "scene") {
-        pendingScene = SceneDoc.parse(msg.scene);
+        pendingScene = { doc: SceneDoc.parse(msg.scene), guid: typeof msg.guid === "string" ? msg.guid : null };
       } else if (msg.type === "play") {
         playing = Boolean(msg.on);
         // Stopping returns the scene to its starting state, as an engine does.

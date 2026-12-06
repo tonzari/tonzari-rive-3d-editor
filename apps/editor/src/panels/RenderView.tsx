@@ -46,7 +46,7 @@ export function RenderView() {
         <span className={connected ? "text-emerald-400" : "text-destructive"}>{connected ? "● live" : "● offline"}</span>
         <span>{viewport.width}×{viewport.height}</span>
         {compiled && <span>compile {compiled.ms.toFixed(0)} ms</span>}
-        {compiled?.stats && <span>{compiled.stats.draws} draws · {compiled.stats.lights} lights · {compiled.stats.shaders} shaders · {compiled.stats.behaviours} scripts</span>}
+        {compiled?.stats && <span>{compiled.stats.draws} draws · {compiled.stats.lights} lights · {compiled.stats.shaders} shaders · {compiled.stats.textures} textures · {compiled.stats.behaviours} scripts</span>}
         {playing && fps > 0 && <span className="ml-auto">{fps.toFixed(0)} fps · {captureMs.toFixed(0)} ms/frame</span>}
         {!playing && <span className="ml-auto">stopped: scripts run in Play</span>}
       </div>

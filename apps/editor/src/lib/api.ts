@@ -21,6 +21,35 @@ export interface ProjectPayload {
   problems: string[];
 }
 
+export interface BuildStatus {
+  signedIn: boolean;
+  /** What `rive whoami` says when signed in. */
+  account: string | null;
+  workspaces: Array<{ id: number; name: string; writable: boolean; current: boolean }>;
+  outputDir: string;
+  fileName: string | null;
+  files: Array<{ name: string; bytes: number; modified: number }>;
+  login: { running: boolean; lines: string[] };
+}
+
+export interface BuildResult {
+  ok: boolean;
+  /** How far it got: the local check, the account, or the signed build. */
+  stage: "check" | "account" | "workspace" | "publish";
+  fileName: string;
+  outputDir: string;
+  bytes?: number;
+  /** An example web page written beside the built file. */
+  pageName?: string;
+  ms: number;
+  warnings: string[];
+  log: string[];
+  /** The scenes in the file, first the one it starts in. */
+  scenes?: string[];
+  /** The view model properties the app around the riv drives and listens to. */
+  properties?: Array<{ name: string; kind: string; direction: "in" | "out" | "both" }>;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   const data = await response.json().catch(() => ({}));
@@ -49,5 +78,25 @@ export const api = {
     request<ProjectPayload>("/api/packages", { method: "POST", body: JSON.stringify({ name, source }) }),
   setManifest: (patch: Partial<ProjectManifest>) =>
     request<ProjectPayload>("/api/manifest", { method: "POST", body: JSON.stringify(patch) }),
-  build: () => request<{ ok: boolean; outputDir: string; log: string[] }>("/api/build", { method: "POST" }),
+  renameAsset: (guid: string, name: string) =>
+    request<{ guid: string; project: ProjectPayload }>(`${assetUrl(guid)}/rename`, { method: "POST", body: JSON.stringify({ name }) }),
+  duplicateAsset: (guid: string) =>
+    request<{ guid: string; project: ProjectPayload }>(`${assetUrl(guid)}/duplicate`, { method: "POST" }),
+  deleteAsset: (guid: string) => request<{ project: ProjectPayload }>(assetUrl(guid), { method: "DELETE" }),
+  /** `project` asks about the riv of the whole build list rather than of one scene. */
+  buildStatus: (sceneGuid: string | null, project: boolean) =>
+    request<BuildStatus>(`/api/build?${project ? "project=1" : `scene=${encodeURIComponent(sceneGuid ?? "")}`}`),
+  /** The open scene goes along as it stands, so a build has its unsaved changes. */
+  build: (sceneGuid: string | null, scene: unknown, check: boolean, project: boolean) =>
+    request<BuildResult>("/api/build", { method: "POST", body: JSON.stringify({ sceneGuid, scene, check, project }) }),
+  buildFileUrl: (name: string) => `/api/build/file/${encodeURIComponent(name)}`,
+  buildPageUrl: (name: string) => `/api/build/page/${encodeURIComponent(name)}`,
+  /** The page that plays a built file in a resizable container, beside what an app can reach in it. */
+  buildTestUrl: (name: string) => `/api/build/test/${encodeURIComponent(name)}`,
+  revealBuild: (name: string) =>
+    request<{ ok: true }>("/api/build/reveal", { method: "POST", body: JSON.stringify({ name }) }),
+  setWorkspace: (id: number) =>
+    request<{ workspaces: BuildStatus["workspaces"] }>("/api/build/workspace", { method: "POST", body: JSON.stringify({ id }) }),
+  startLogin: () => request<{ running: boolean }>("/api/build/login", { method: "POST" }),
+  cancelLogin: () => request<{ running: boolean }>("/api/build/login", { method: "DELETE" }),
 };

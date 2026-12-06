@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import {
   ASSETS_DIR, AssetMeta, type AssetRecord, CORE_PACKAGE, ComponentDef, META_SUFFIX, PACKAGE_FILE,
-  PROJECT_FILE, PROJECT_PACKAGE, PackageManifest, ProjectManifest, assetDisplayName, assetTypeOf,
-  componentId,
+  PROJECT_FILE, PROJECT_PACKAGE, PackageManifest, PrefabDoc, ProjectManifest, assetDisplayName, assetTypeOf,
+  componentId, type ExpandSources,
 } from "./schema.ts";
 
 /** The content that ships with the editor, itself a package. */
@@ -185,4 +185,38 @@ export function resolveAssetRef(project: Project, ref: unknown): LoadedAsset | u
   if (byGuid) return byGuid;
   const colon = ref.indexOf(":");
   return colon > 0 ? findAsset(project, ref.slice(0, colon), ref.slice(colon + 1)) : undefined;
+}
+
+/**
+ * Reads every prefab of the project, for `expandScene`. A file that does not
+ * parse is left out and named in `problems`.
+ */
+export async function prefabSources(project: Project, problems: string[] = []): Promise<ExpandSources> {
+  const docs = new Map<string, PrefabDoc>();
+  for (const asset of project.assets.values()) {
+    if (asset.type !== "prefab") continue;
+    try {
+      docs.set(asset.guid, await readJson(asset.file, PrefabDoc));
+    } catch (error) {
+      problems.push(`${asset.package}/${asset.path}: ${(error as Error).message}`);
+    }
+  }
+  return {
+    prefab: (ref) => {
+      const asset = resolveAssetRef(project, ref);
+      const doc = asset && docs.get(asset.guid);
+      return doc ? { key: asset.guid, doc } : undefined;
+    },
+    component: (type) => project.components.get(type),
+  };
+}
+
+/** The scenes a build of the project ships, first the one it starts in. Missing ones are skipped. */
+export function buildScenes(project: Project): LoadedAsset[] {
+  const out: LoadedAsset[] = [];
+  for (const ref of project.manifest.scenes) {
+    const asset = resolveAssetRef(project, ref);
+    if (asset?.type === "scene" && !out.includes(asset)) out.push(asset);
+  }
+  return out;
 }

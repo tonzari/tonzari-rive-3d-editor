@@ -25,12 +25,15 @@ struct Object {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<uniform> object: Object;
+// The base colour texture; plain white when the surface has none.
+@group(0) @binding(2) var baseTexture: texture_2d<f32>;
+@group(0) @binding(3) var baseSampler: sampler;
 
 struct Surface {
     worldPos: vec3<f32>,
     normal: vec3<f32>,
     uv: vec2<f32>,
-    // Base colour, linear.
+    // Base colour, linear: the material's colour times its texture.
     color: vec3<f32>,
     viewDir: vec3<f32>,
     time: f32,
@@ -93,7 +96,9 @@ fn lighting(s: Surface) -> vec3<f32> {
     s.worldPos = in.worldPos;
     s.normal = normalize(in.normal);
     s.uv = in.uv;
-    s.color = toLinear(object.color.rgb);
+    let texel = textureSample(baseTexture, baseSampler, in.uv);
+    // An image's view is rgba8unorm, so a sample is still sRGB-encoded.
+    s.color = toLinear(object.color.rgb) * toLinear(texel.rgb);
     s.viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
     s.time = frame.info.y;
     return vec4<f32>(toSrgb(shade(s)), 1.0);

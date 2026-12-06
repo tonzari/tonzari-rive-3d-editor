@@ -1,1 +1,10 @@
-{ "version": 1, "shader": null, "color": [0.95, 0.45, 0.15] }
+{
+  "version": 1,
+  "shader": null,
+  "color": [
+    0.95,
+    0.45,
+    0.15
+  ],
+  "texture": null
+}

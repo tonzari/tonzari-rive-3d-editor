@@ -1,0 +1,281 @@
+{
+  "version": 1,
+  "settings": {
+    "background": [
+      0.05,
+      0.1,
+      0.13
+    ],
+    "ambient": [
+      0.24,
+      0.27,
+      0.3
+    ]
+  },
+  "entities": [
+    {
+      "id": "camera",
+      "name": "Follow Camera",
+      "parent": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          4,
+          9
+        ],
+        "rotation": [
+          -14.9,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/Camera",
+          "props": {
+            "focalLength": 35,
+            "main": true
+          }
+        },
+        {
+          "type": "example.studio-kit/LookAt",
+          "props": {
+            "target": "player",
+            "offsetY": 0.6
+          }
+        }
+      ]
+    },
+    {
+      "id": "lights",
+      "name": "Three Point Lighting",
+      "parent": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": {
+        "asset": "example.studio-kit:prefabs/lighting/Three Point Lighting.prefab.json",
+        "overrides": []
+      }
+    },
+    {
+      "id": "floor",
+      "name": "Floor",
+      "parent": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          18,
+          1,
+          18
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Plane.glb",
+            "material": "example.studio-kit:materials/Checker Floor.material.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "player",
+      "name": "Character",
+      "parent": null,
+      "enabled": true,
+      "tags": [
+        "player"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0.804,
+          2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "04fc01ad-4c44-461c-8fc1-7280a7d147a6",
+            "material": null
+          }
+        },
+        {
+          "type": "example.studio-kit/KeyMover",
+          "props": {
+            "speed": 3
+          },
+          "exposed": {
+            "speed": "playerSpeed"
+          }
+        }
+      ]
+    },
+    {
+      "id": "p1",
+      "name": "Pedestal Near",
+      "parent": null,
+      "enabled": true,
+      "tags": [
+        "exhibit"
+      ],
+      "transform": {
+        "position": [
+          -3.5,
+          0,
+          -2
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": {
+        "asset": "6f1d2c0a-3b7e-4d51-9a48-0c2e5b7f1a03",
+        "overrides": [
+          {
+            "entity": "exhibit",
+            "key": "speed",
+            "value": 180,
+            "component": "example.studio-kit/Spin"
+          }
+        ]
+      }
+    },
+    {
+      "id": "p2",
+      "name": "Pedestal Far",
+      "parent": null,
+      "enabled": true,
+      "tags": [
+        "exhibit"
+      ],
+      "transform": {
+        "position": [
+          3.5,
+          0,
+          -3
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [],
+      "prefab": {
+        "asset": "6f1d2c0a-3b7e-4d51-9a48-0c2e5b7f1a03",
+        "overrides": [
+          {
+            "entity": "exhibit",
+            "key": "mesh",
+            "value": "rive3d.core:models/Sphere.glb",
+            "component": "rive3d.core/MeshRenderer"
+          },
+          {
+            "entity": "exhibit",
+            "key": "material",
+            "value": "example.studio-kit:materials/Rim Glow.material.json",
+            "component": "rive3d.core/MeshRenderer"
+          }
+        ]
+      }
+    },
+    {
+      "id": "door",
+      "name": "To Gallery",
+      "parent": null,
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": [
+        {
+          "type": "example.studio-kit/SceneLink",
+          "props": {
+            "to": "6f1d2c0a-3b7e-4d51-9a48-0c2e5b7f1a01",
+            "on": "space"
+          },
+          "exposed": {
+            "go": "enterGallery"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 // The scene's entities as a tree. Drag one onto another to reparent it,
-// right-click for actions, double-click to rename.
+// right-click for actions, double-click to rename. Entities that come from a
+// prefab are tinted; below the instance itself their place in the tree is
+// the prefab's to decide.
 import type { Entity, SceneDoc } from "@rive3d/core";
-import { Box, Camera, ChevronDown, ChevronRight, Lightbulb, Plus, Square } from "lucide-react";
+import { Box, Camera, ChevronDown, ChevronRight, Lightbulb, Plus, Shapes, Square } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,13 +15,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import {
-  ASSET_DRAG_TYPE, ENTITY_DRAG_TYPE, addEntity, applyAsset, componentDef, deleteEntity, duplicateEntity,
-  reparent, select, updateEntity, useEditor,
+  ASSET_DRAG_TYPE, ENTITY_DRAG_TYPE, addEntity, applyAsset, componentDef, createPrefab, deleteEntity,
+  duplicateEntity, reparent, resolveAsset, select, setEntityField, switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
 
-function EntityIcon({ entity }: { entity: Entity }) {
+function EntityIcon({ entity, instance }: { entity: Entity; instance: boolean }) {
   const previews = entity.components.map((c) => componentDef(c.type)?.preview);
-  const className = "size-3.5 shrink-0 text-muted-foreground";
+  const className = "size-3.5 shrink-0 opacity-70";
+  if (instance) return <Shapes className={className} />;
   if (previews.includes("camera")) return <Camera className={className} />;
   if (previews.includes("light")) return <Lightbulb className={className} />;
   if (previews.includes("mesh")) return <Box className={className} />;
@@ -32,12 +35,17 @@ function Row({ entity, scene, depth }: { entity: Entity; scene: SceneDoc; depth:
   const [renaming, setRenaming] = useState(false);
   const [dropTarget, setDropTarget] = useState(false);
   const children = scene.entities.filter((e) => e.parent === entity.id);
+  const origin = useEditor((s) => s.origins.get(entity.id));
+  // The instance itself is the scene's to move, copy and delete; what it brings is not.
+  const prefabChild = origin !== undefined && origin.rel !== "";
+  const prefabAsset = useEditor((s) => (origin && !prefabChild ? s.scene?.entities.find((e) => e.id === entity.id)?.prefab?.asset : undefined));
+  const prefab = resolveAsset(prefabAsset);
 
   return (
     <>
       <ContextMenu>
         <ContextMenuTrigger
-          draggable
+          draggable={!prefabChild}
           onDragStart={(event: React.DragEvent) => event.dataTransfer.setData(ENTITY_DRAG_TYPE, entity.id)}
           onDragOver={(event: React.DragEvent) => {
             if (event.dataTransfer.types.includes(ENTITY_DRAG_TYPE)) {
@@ -60,7 +68,7 @@ function Row({ entity, scene, depth }: { entity: Entity; scene: SceneDoc; depth:
           onDoubleClick={() => setRenaming(true)}
           className={cn(
             "flex h-[22px] items-center gap-1 pr-2 text-xs",
-            selected ? "bg-selection text-white" : "hover:bg-accent/60",
+            selected ? "bg-selection text-white" : origin ? "text-sky-300 hover:bg-accent/60" : "hover:bg-accent/60",
             dropTarget && "outline outline-1 -outline-offset-1 outline-primary",
             !entity.enabled && "opacity-45",
           )}
@@ -77,7 +85,7 @@ function Row({ entity, scene, depth }: { entity: Entity; scene: SceneDoc; depth:
           >
             {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
           </button>
-          <EntityIcon entity={entity} />
+          <EntityIcon entity={entity} instance={origin !== undefined && !prefabChild} />
           {renaming ? (
             <input
               autoFocus
@@ -85,7 +93,7 @@ function Row({ entity, scene, depth }: { entity: Entity; scene: SceneDoc; depth:
               className="h-[18px] min-w-0 flex-1 rounded-sm bg-background px-1 text-foreground outline outline-1 outline-primary"
               onBlur={(event) => {
                 const name = event.target.value.trim();
-                if (name && name !== entity.name) updateEntity(entity.id, (e) => { e.name = name; });
+                if (name && name !== entity.name) setEntityField(entity.id, "name", name);
                 setRenaming(false);
               }}
               onKeyDown={(event) => {
@@ -101,10 +109,32 @@ function Row({ entity, scene, depth }: { entity: Entity; scene: SceneDoc; depth:
         <ContextMenuContent>
           <ContextMenuItem onClick={() => addEntity({ parent: entity.id })}>Create empty child</ContextMenuItem>
           <ContextMenuItem onClick={() => setRenaming(true)}>Rename</ContextMenuItem>
-          <ContextMenuItem onClick={() => duplicateEntity(entity.id)}>Duplicate</ContextMenuItem>
-          {entity.parent && <ContextMenuItem onClick={() => reparent(entity.id, null)}>Move to root</ContextMenuItem>}
-          <ContextMenuSeparator />
-          <ContextMenuItem variant="destructive" onClick={() => deleteEntity(entity.id)}>Delete</ContextMenuItem>
+          {!prefabChild && <ContextMenuItem onClick={() => duplicateEntity(entity.id)}>Duplicate</ContextMenuItem>}
+          {!prefabChild && entity.parent && <ContextMenuItem onClick={() => reparent(entity.id, null)}>Move to root</ContextMenuItem>}
+          {!origin && (
+            <ContextMenuItem
+              onClick={() => {
+                const name = window.prompt("Name of the new prefab", entity.name);
+                if (name?.trim()) void createPrefab(entity.id, name);
+              }}
+            >
+              Save as prefab…
+            </ContextMenuItem>
+          )}
+          {origin && !prefabChild && (
+            <>
+              <ContextMenuSeparator />
+              {prefab?.package === "project" && <ContextMenuItem onClick={() => void switchTo(prefab.guid)}>Edit prefab</ContextMenuItem>}
+              <ContextMenuItem onClick={() => unpackPrefab(entity.id)}>Unpack prefab</ContextMenuItem>
+            </>
+          )}
+          {prefabChild && <ContextMenuItem onClick={() => select(origin.instance)}>Select its prefab instance</ContextMenuItem>}
+          {!prefabChild && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem variant="destructive" onClick={() => deleteEntity(entity.id)}>Delete</ContextMenuItem>
+            </>
+          )}
         </ContextMenuContent>
       </ContextMenu>
       {open && children.map((child) => <Row key={child.id} entity={child} scene={scene} depth={depth + 1} />)}
@@ -138,8 +168,9 @@ function CreateMenu() {
 }
 
 export function Hierarchy() {
-  const scene = useEditor((s) => s.scene);
+  const scene = useEditor((s) => s.view);
   const sceneName = useEditor((s) => (s.sceneGuid ? s.assetIndex.get(s.sceneGuid)?.name : null));
+  const editingPrefab = useEditor((s) => s.docType === "prefab");
   if (!scene) return <div className="p-3 text-muted-foreground">No scene open.</div>;
   const ids = new Set(scene.entities.map((e) => e.id));
   const roots = scene.entities.filter((e) => e.parent === null || !ids.has(e.parent));
@@ -148,6 +179,7 @@ export function Hierarchy() {
       <div className="flex h-7 shrink-0 items-center gap-1 border-b px-1">
         <CreateMenu />
         <span className="truncate text-muted-foreground">{sceneName}</span>
+        {editingPrefab && <span className="ml-auto shrink-0 rounded-sm bg-sky-400/15 px-1.5 text-[10px] text-sky-300" title="Saving changes every scene that uses this prefab">prefab</span>}
       </div>
       <div
         className="min-h-0 flex-1 overflow-auto py-1"
