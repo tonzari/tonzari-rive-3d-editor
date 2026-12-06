@@ -46,12 +46,18 @@
         }
       ],
       "prefab": {
-        "asset": "example.studio-kit:prefabs/lenses/50mm Prime.prefab.json",
+        "asset": "rive3d.core:prefabs/Camera.prefab.json",
         "overrides": [
           {
             "entity": "",
             "key": "main",
             "value": true,
+            "component": "rive3d.core/Camera"
+          },
+          {
+            "entity": "",
+            "key": "lens",
+            "value": "example.studio-kit:lenses/50mm Prime.lens.json",
             "component": "rive3d.core/Camera"
           }
         ]

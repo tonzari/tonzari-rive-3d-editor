@@ -2,7 +2,7 @@
 
 A browser-based 3D scene editor that compiles a scene to a `.riv` file.
 
-**This is just an experimental personal project, and still very much a work in progress.**
+**This is a vibe-coded experimental personal project**, and is still very much a work in progress.
 
 ![The editor with the demo project open](docs/screenshot.png)
 
@@ -16,4 +16,5 @@ pnpm install
 pnpm dev
 ```
 
-Open http://localhost:5173. It loads the demo project in `examples/demo-project`.
+Open http://localhost:5173. The first time, it loads the demo project in `examples/demo-project`.
+

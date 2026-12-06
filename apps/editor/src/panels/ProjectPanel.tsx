@@ -1,12 +1,11 @@
 // The project's packages on the left, the assets of the chosen one on the
 // right. Double-click or drag an asset to use it in the scene; right-click
-// one of the project's own to rename, copy or delete it.
+// one of the project's own to rename, copy or delete it. New assets and
+// imports come from the File menu, or from files dropped here. A click on one tells
+// what it is, in a column at the far right.
 import type { AssetRecord, AssetType } from "@rive3d/core";
-import {
-  Box, Clapperboard, Code2, FolderOpen, Image as ImageIcon, Package, PackagePlus, Palette, Puzzle, Shapes,
-  Trash2, Upload,
-} from "lucide-react";
-import { useRef, useState } from "react";
+import { FolderOpen, Package, PackagePlus, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
@@ -16,27 +15,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, assetUrl } from "@/lib/api";
-import { IMPORT_EXTENSIONS, importModel } from "@/lib/importModel";
+import { importFiles } from "@/lib/create";
 import { cn } from "@/lib/utils";
+import { AssetInfo, TYPE_HINTS, TYPE_ICONS } from "@/panels/AssetInfo";
 import {
-  ASSET_DRAG_TYPE, applyAsset, buildList, deleteAsset, duplicateAsset, logMessage, renameAsset, setBuildList,
+  ASSET_DRAG_TYPE, applyAsset, browsePackage, buildList, deleteAsset, duplicateAsset, logMessage, renameAsset, setBuildList,
   setProject, switchTo, useEditor,
 } from "@/store/editor";
 
-const TYPE_ICONS: Record<AssetType, typeof Box> = {
-  scene: Clapperboard, model: Box, material: Palette, shader: Code2, prefab: Shapes, component: Puzzle, texture: ImageIcon,
-};
-const TYPE_HINTS: Record<AssetType, string> = {
-  scene: "Double-click to open",
-  model: "Double-click to add to the scene",
-  material: "Double-click to apply to the selected entity",
-  shader: "Pick it as a material's shader in the inspector",
-  prefab: "Double-click to add an instance to the scene",
-  component: "Add it to an entity from the inspector",
-  texture: "Pick it as a material's texture in the inspector",
-};
-
-function AssetTile({ asset }: { asset: AssetRecord }) {
+function AssetTile({ asset, picked, onPick }: { asset: AssetRecord; picked: boolean; onPick: () => void }) {
   const Icon = TYPE_ICONS[asset.type];
   const current = useEditor((s) => s.sceneGuid === asset.guid);
   const dirty = useEditor((s) => s.dirty);
@@ -47,12 +34,16 @@ function AssetTile({ asset }: { asset: AssetRecord }) {
     <button
       type="button"
       draggable
+      aria-pressed={picked}
+      onClick={(event) => { event.stopPropagation(); onPick(); }}
+      onContextMenu={onPick}
       onDragStart={(event) => event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.guid)}
       onDoubleClick={() => void applyAsset(asset.guid)}
       title={`${asset.path}\n${TYPE_HINTS[asset.type]}${order ? `\nScene ${order} of the build${order === 1 ? ", where it starts" : ""}` : ""}${asset.source ? `\nImported from ${asset.source.fileName}` : ""}`}
       className={cn(
         "flex w-[84px] flex-col items-center gap-1 rounded-md p-1.5 text-center hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
         current && "bg-accent",
+        picked && "ring-1 ring-selection ring-inset",
       )}
     >
       <div className="relative grid size-11 place-items-center rounded-md bg-background/70">
@@ -155,47 +146,19 @@ function AddPackageDialog({ open, onClose }: { open: boolean; onClose: () => voi
 
 export function ProjectPanel() {
   const project = useEditor((s) => s.project);
-  const [selected, setSelected] = useState("project");
+  const selected = useEditor((s) => s.browsing);
+  const setSelected = browsePackage;
   const [filter, setFilter] = useState<AssetType | "all">("all");
+  const [picked, setPicked] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
   if (!project) return null;
 
   const pkg = project.packages.find((p) => p.name === selected) ?? project.packages[0];
   const assets = project.assets.filter((a) => a.package === pkg.name);
   const types = [...new Set(assets.map((a) => a.type))].sort();
   const shown = assets.filter((a) => filter === "all" || a.type === filter);
-
-  const importFiles = async (files: FileList | File[]) => {
-    setBusy(true);
-    for (const file of files) {
-      try {
-        const result = await importModel(file);
-        setProject(result.project);
-        logMessage("info", `Imported ${file.name}${result.note ? `: ${result.note}` : ""}`);
-      } catch (error) {
-        logMessage("error", `Import failed: ${(error as Error).message}`);
-      }
-    }
-    setBusy(false);
-    setSelected("project");
-  };
-
-  const create = async (kind: "scene" | "material") => {
-    const name = window.prompt(kind === "scene" ? "Name of the new scene" : "Name of the new material");
-    if (!name?.trim()) return;
-    const safe = name.trim().replace(/[^\w .-]+/g, "_");
-    try {
-      const result = kind === "scene"
-        ? await api.createAsset(`scenes/${safe}.scene.json`, JSON.stringify({ version: 1, entities: [] }))
-        : await api.createAsset(`materials/${safe}.material.json`, JSON.stringify({ version: 1, shader: null, color: [0.8, 0.8, 0.8] }));
-      setProject(result.project);
-      if (kind === "scene") await applyAsset(result.guid);
-    } catch (error) {
-      logMessage("error", (error as Error).message);
-    }
-  };
+  // Only what is in view stays picked.
+  const info = shown.find((a) => a.guid === picked);
 
   return (
     <div
@@ -251,48 +214,34 @@ export function ProjectPanel() {
         </div>
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-7 shrink-0 items-center gap-1 border-b px-1.5">
+        <div className="flex h-7 shrink-0 items-center gap-1 overflow-hidden border-b px-1.5">
+          {/* The kinds give way first when the panel is narrow, then the buttons are cut off rather than spill over. */}
+          <div className="flex min-w-0 items-center gap-1 overflow-hidden">
           {(["all", ...types] as const).map((type) => (
             <button
               key={type}
               type="button"
               onClick={() => setFilter(type)}
-              className={cn("rounded-sm px-1.5 py-0.5 capitalize", filter === type ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}
+              className={cn("shrink-0 rounded-sm px-1.5 py-0.5 capitalize", filter === type ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}
             >
-              {type === "all" ? "All" : `${type}s`}
+              {type === "all" ? "All" : type === "lens" ? "lenses" : `${type}s`}
             </button>
           ))}
-          {!pkg.readOnly && (
-            <div className="ml-auto flex items-center gap-1">
-              <Button variant="ghost" size="xs" onClick={() => void create("scene")}>New scene</Button>
-              <Button variant="ghost" size="xs" onClick={() => void create("material")}>New material</Button>
-              <Button variant="secondary" size="xs" disabled={busy} onClick={() => fileInput.current?.click()}>
-                <Upload /> {busy ? "Importing…" : "Import"}
-              </Button>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                accept={IMPORT_EXTENSIONS.join(",")}
-                onChange={(event) => {
-                  if (event.target.files) void importFiles([...event.target.files]);
-                  event.target.value = "";
-                }}
-              />
-            </div>
-          )}
-          {pkg.readOnly && <span className="ml-auto pr-1 text-[11px] text-muted-foreground">read-only · {pkg.source === "builtin" ? "ships with the editor" : pkg.source}</span>}
+          </div>
+          {pkg.readOnly && <span className="ml-auto shrink-0 pr-1 text-[11px] whitespace-nowrap text-muted-foreground">read-only · {pkg.source === "builtin" ? "ships with the editor" : pkg.source}</span>}
         </div>
-        <div className="flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-auto p-2">
-          {shown.map((asset) => <AssetTile key={asset.guid} asset={asset} />)}
+        <div className="flex min-h-0 flex-1 flex-wrap content-start gap-1 overflow-auto p-2" onClick={() => setPicked(null)}>
+          {shown.map((asset) => (
+            <AssetTile key={asset.guid} asset={asset} picked={asset.guid === picked} onPick={() => setPicked(asset.guid)} />
+          ))}
           {shown.length === 0 && (
             <div className="p-3 text-muted-foreground">
-              {pkg.readOnly ? "Nothing of this kind in the package." : "Nothing here yet. Import an .fbx or .glb model or an image, or drop one on this panel."}
+              {pkg.readOnly ? "Nothing of this kind in the package." : "Nothing here yet. Import an .fbx or .glb model or an image from the File menu, or drop one on this panel."}
             </div>
           )}
         </div>
       </div>
+      {info && <AssetInfo asset={info} onClose={() => setPicked(null)} />}
       <AddPackageDialog open={adding} onClose={() => setAdding(false)} />
     </div>
   );

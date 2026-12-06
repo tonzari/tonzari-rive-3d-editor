@@ -1,11 +1,12 @@
 {
   "name": "Camera",
   "displayName": "Camera",
-  "description": "A perspective camera described as a lens on a sensor. The main camera is what the riv shows.",
+  "description": "A perspective camera. A lens asset sets its focal length and aperture until they are changed here. The main camera is what the riv shows.",
   "preview": "camera",
   "fields": [
-    { "key": "focalLength", "label": "Focal length", "type": "number", "default": 35, "min": 8, "max": 300, "step": 1, "unit": "mm" },
-    { "key": "sensorHeight", "label": "Sensor height", "type": "number", "default": 24, "min": 4, "max": 60, "step": 0.1, "unit": "mm" },
+    { "key": "lens", "label": "Lens", "type": "asset", "assetType": "lens", "default": null },
+    { "key": "focalLength", "label": "Focal length", "type": "number", "default": null, "min": 8, "max": 300, "step": 1, "unit": "mm" },
+    { "key": "aperture", "label": "Aperture", "type": "number", "default": null, "min": 0.7, "max": 32, "step": 0.1, "unit": "f" },
     { "key": "near", "label": "Near", "type": "number", "default": 0.1, "min": 0.01, "max": 10, "step": 0.01 },
     { "key": "far", "label": "Far", "type": "number", "default": 200, "min": 1, "max": 2000, "step": 1 },
     { "key": "main", "label": "Main camera", "type": "boolean", "default": true }

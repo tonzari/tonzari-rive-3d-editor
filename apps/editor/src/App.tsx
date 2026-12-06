@@ -1,11 +1,10 @@
 import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
-import { FlaskConical, Hammer, Move3d, Play, Redo2, Rotate3d, Save, Scaling, Square, Undo2 } from "lucide-react";
+import { Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BuildDialog } from "@/BuildDialog";
-import { api } from "@/lib/api";
+import { MenuBar } from "@/MenuBar";
 import { connectPreview, setPlaying, usePreview } from "@/lib/preview";
-import { cn } from "@/lib/utils";
 import { Console } from "@/panels/Console";
 import { Hierarchy } from "@/panels/Hierarchy";
 import { Inspector } from "@/panels/Inspector";
@@ -13,7 +12,7 @@ import { ProjectPanel } from "@/panels/ProjectPanel";
 import { RenderView } from "@/panels/RenderView";
 import { SceneView } from "@/panels/SceneView";
 import {
-  type GizmoMode, deleteEntity, duplicateEntity, loadProject, redo, saveScene, setGizmo, switchTo, undo,
+  deleteEntity, duplicateEntity, loadProject, redo, saveScene, setGizmo, switchTo, undo,
   useEditor,
 } from "@/store/editor";
 
@@ -50,19 +49,10 @@ function layout(event: DockviewReadyEvent): void {
   });
 }
 
-const GIZMOS: Array<{ mode: GizmoMode; icon: typeof Move3d; label: string; key: string }> = [
-  { mode: "translate", icon: Move3d, label: "Move", key: "W" },
-  { mode: "rotate", icon: Rotate3d, label: "Rotate", key: "E" },
-  { mode: "scale", icon: Scaling, label: "Scale", key: "R" },
-];
-
 function Toolbar() {
   const project = useEditor((s) => s.project);
   const sceneGuid = useEditor((s) => s.sceneGuid);
   const dirty = useEditor((s) => s.dirty);
-  const gizmo = useEditor((s) => s.gizmo);
-  const canUndo = useEditor((s) => s.past.length > 0);
-  const canRedo = useEditor((s) => s.future.length > 0);
   const playing = usePreview((s) => s.playing);
   const [buildOpen, setBuildOpen] = useState(false);
   const scenes = (project?.assets ?? []).filter((a) => a.type === "scene");
@@ -70,54 +60,24 @@ function Toolbar() {
   const openPrefab = (project?.assets ?? []).find((a) => a.guid === sceneGuid && a.type === "prefab");
 
   return (
-    <header className="flex h-9 shrink-0 items-center gap-1 border-b bg-panel px-2">
-      <span className="pr-1 font-semibold">{project?.name ?? "Rive 3D"}</span>
-      <select
-        aria-label="Scene"
-        className="h-6 max-w-44 cursor-pointer rounded-sm border border-input bg-background px-1.5 text-xs outline-none"
-        value={sceneGuid ?? ""}
-        onChange={(event) => void switchTo(event.target.value)}
-      >
-        {openPrefab && <option value={openPrefab.guid}>{openPrefab.name} (prefab)</option>}
-        {scenes.map((scene) => <option key={scene.guid} value={scene.guid}>{scene.name}</option>)}
-      </select>
-      <Button variant="ghost" size="sm" disabled={!dirty} onClick={() => void saveScene()} title={openPrefab ? "Save the prefab, which changes every scene that uses it (⌘S)" : "Save scene (⌘S)"}>
-        <Save /> Save{dirty && <span className="size-1.5 rounded-full bg-amber-400" />}
-      </Button>
-      <div className="mx-1 h-4 w-px bg-input" />
-      <Button variant="ghost" size="icon-sm" disabled={!canUndo} onClick={undo} aria-label="Undo" title="Undo (⌘Z)"><Undo2 /></Button>
-      <Button variant="ghost" size="icon-sm" disabled={!canRedo} onClick={redo} aria-label="Redo" title="Redo (⇧⌘Z)"><Redo2 /></Button>
-      <div className="mx-1 h-4 w-px bg-input" />
-      {GIZMOS.map(({ mode, icon: Icon, label, key }) => (
-        <Button
-          key={mode}
-          variant="ghost"
-          size="icon-sm"
-          aria-label={label}
-          aria-pressed={gizmo === mode}
-          title={`${label} (${key})`}
-          className={cn(gizmo === mode && "bg-accent text-foreground")}
-          onClick={() => setGizmo(mode)}
+    <header className="relative flex h-10 shrink-0 items-center gap-1 border-b bg-[oklch(0.11_0.004_260)] px-2.5">
+      <MenuBar onBuild={() => setBuildOpen(true)} />
+      {/* What plays and the button that plays it, as one pair. */}
+      <div className="absolute left-1/2 flex -translate-x-1/2 items-center gap-1">
+        <select
+          aria-label="Scene"
+          className="h-7 max-w-44 cursor-pointer rounded-[min(var(--radius-md),12px)] border border-transparent bg-secondary px-2 text-[0.8rem] font-medium text-secondary-foreground outline-none hover:bg-secondary/80 focus-visible:border-ring"
+          value={sceneGuid ?? ""}
+          onChange={(event) => void switchTo(event.target.value)}
         >
-          <Icon />
-        </Button>
-      ))}
-      <div className="mx-auto flex items-center gap-1">
+          {openPrefab && <option value={openPrefab.guid}>{openPrefab.name} (prefab)</option>}
+          {scenes.map((scene) => <option key={scene.guid} value={scene.guid}>{scene.name}</option>)}
+        </select>
+        {dirty && <span className="absolute -left-3 size-1.5 rounded-full bg-amber-400" role="status" aria-label="Unsaved changes" title="Unsaved changes: File, Save (⌘S)" />}
         <Button variant={playing ? "default" : "secondary"} size="sm" onClick={() => setPlaying(!playing)} title="Run the riv in real time in Riv Render">
           {playing ? <><Square /> Stop</> : <><Play /> Play</>}
         </Button>
       </div>
-      <Button
-        variant="ghost"
-        size="sm"
-        title="Open the newest built .riv in the test page: a container to resize, and what an app can reach in the file"
-        render={<a href={api.buildTestUrl()} target="_blank" rel="noreferrer" />}
-      >
-        <FlaskConical /> Test page
-      </Button>
-      <Button variant="secondary" size="sm" disabled={!project} onClick={() => setBuildOpen(true)} title="Build the project, or the open scene, into a .riv file">
-        <Hammer /> Build .riv
-      </Button>
       {buildOpen && <BuildDialog onClose={() => setBuildOpen(false)} />}
     </header>
   );
@@ -149,6 +109,10 @@ function useShortcuts(): void {
 export function App() {
   const error = useEditor((s) => s.error);
   const ready = useEditor((s) => s.project !== null);
+  const projectName = useEditor((s) => s.project?.name);
+  useEffect(() => {
+    document.title = projectName ? `${projectName} · Rive 3D Editor` : "Rive 3D Editor";
+  }, [projectName]);
   useShortcuts();
   useEffect(() => {
     void loadProject();

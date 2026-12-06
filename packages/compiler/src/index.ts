@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Euler, MathUtils, Matrix4, Vector3 } from "three";
 import {
-  CAMERA, LIGHT, MESH_RENDERER, MaterialDoc, type Entity, type SceneDoc, expandScene, fovFromLens,
+  CAMERA, CAMERA_CONTROL, DEFAULT_LENS, LIGHT, LensDoc, MESH_RENDERER, MaterialDoc, type Entity, type SceneDoc, cameraOptics, expandScene,
   resolvedProps,
 } from "@rive3d/core";
 import { type Project, prefabSources, readJson, resolveAssetRef } from "@rive3d/core/project";
@@ -211,8 +211,19 @@ export async function compileScenes(
   const draws: unknown[] = [];
   const lights: unknown[] = [];
   const behaviours: string[] = [];
-  let camera: { entity: number; fov: number; near: number; far: number } | null = null;
+  let camera: { entity: number; focalLength: number; aperture: number; near: number; far: number } | null = null;
   let cameraIsMain = false;
+
+  /** What the camera on an entity shoots with: its own values over its lens's. */
+  const lensWarned = new Set<string>();
+  const opticsOf = async (entity: Entity) => {
+    const instance = entity.components.find((c) => c.type === CAMERA);
+    if (!instance) return null;
+    const props = resolvedProps(project.components.get(CAMERA), instance);
+    const lensAsset = resolveAssetRef(project, props.lens);
+    if (props.lens && lensAsset?.type !== "lens" && !lensWarned.has(entity.id) && lensWarned.add(entity.id)) warnings.push(`${entity.name}: lens ${String(props.lens)} not found, using a ${DEFAULT_LENS.focalLength}mm one`);
+    return cameraOptics(lensAsset?.type === "lens" ? await readJson(lensAsset.file, LensDoc) : DEFAULT_LENS, props);
+  };
 
   for (const [index, entity] of live.entries()) {
     const { position, rotation, scale } = entity.transform;
@@ -230,6 +241,12 @@ export async function compileScenes(
         continue;
       }
       const props = resolvedProps(def, instance);
+      if (instance.type === CAMERA_CONTROL) {
+        // It starts from the camera it is on, in whatever it does not set.
+        const optics = await opticsOf(entity);
+        if (!optics) warnings.push(`${entity.name}: Camera Control is not on a camera, so it does nothing`);
+        Object.assign(props, cameraOptics({ ...DEFAULT_LENS, ...optics }, props));
+      }
 
       if (instance.type === MESH_RENDERER) {
         const mesh = resolveAssetRef(project, props.mesh);
@@ -276,9 +293,12 @@ export async function compileScenes(
       } else if (instance.type === CAMERA) {
         const isMain = props.main === true;
         if (!camera || (isMain && !cameraIsMain)) {
+          const optics = (await opticsOf(entity))!;
           camera = {
             entity: index,
-            fov: round(MathUtils.degToRad(fovFromLens(Number(props.focalLength), Number(props.sensorHeight)))),
+            focalLength: round(optics.focalLength),
+            // Nothing draws with it yet.
+            aperture: round(optics.aperture),
             near: Number(props.near),
             far: Number(props.far),
           };
@@ -409,7 +429,7 @@ export async function compileScenes(
       name: "Default Camera", parent: -1,
       t: [...eye.toArray(), ...[rotation.x, rotation.y, rotation.z].map(MathUtils.radToDeg), 1, 1, 1].map(round),
     });
-    camera = { entity: entities.length - 1, fov: round(MathUtils.degToRad(40)), near: 0.1, far: 200 };
+    camera = { entity: entities.length - 1, focalLength: 33, aperture: DEFAULT_LENS.aperture, near: 0.1, far: 200 };
   }
 
   // The runtime's JSON reader widens bytes to characters, so keep it ASCII.

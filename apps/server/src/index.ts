@@ -6,28 +6,67 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
 import { type HostProperty, type SceneInput, compileScenes, riveName } from "@rive3d/compiler";
 import {
-  ASSETS_DIR, AssetMeta, META_SUFFIX, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc, ProjectManifest,
-  SceneDoc, assetTypeOf,
+  ASSETS_DIR, AssetMeta, CAMERA, LIGHT, META_SUFFIX, LensDoc, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc,
+  ProjectManifest, SceneDoc, assetTypeOf,
 } from "@rive3d/core";
 import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
 import { RiveSession } from "./rive.ts";
 import { emptyTestPage, testPage } from "./testPage.ts";
 
 const PORT = Number(process.env.PORT ?? 5174);
-const projectDir = resolve(process.argv[2] ?? process.env.RIVE3D_PROJECT ?? "../../examples/demo-project");
-if (!existsSync(join(projectDir, PROJECT_FILE))) {
+
+// The projects opened lately, newest first, kept outside any of them so the
+// editor can offer them and start in the last one.
+const RECENT_FILE = join(homedir(), ".rive3d", "recent.json");
+interface RecentProject {
+  dir: string;
+  name: string;
+}
+
+async function recentProjects(): Promise<RecentProject[]> {
+  try {
+    const list: unknown = JSON.parse(await readFile(RECENT_FILE, "utf8"));
+    if (!Array.isArray(list)) return [];
+    return list.filter((p): p is RecentProject => typeof p?.dir === "string" && typeof p?.name === "string");
+  } catch {
+    return [];
+  }
+}
+
+async function remember(dir: string, name: string): Promise<void> {
+  try {
+    const rest = (await recentProjects()).filter((p) => p.dir !== dir);
+    await mkdir(dirname(RECENT_FILE), { recursive: true });
+    await writeFile(RECENT_FILE, JSON.stringify([{ dir, name }, ...rest].slice(0, 12), null, 2) + "\n");
+  } catch (error) {
+    console.warn("warning: could not note the project as recent:", (error as Error).message);
+  }
+}
+
+const isProject = (dir: string) => existsSync(join(dir, PROJECT_FILE));
+
+// A folder named on the command line or in RIVE3D_PROJECT wins. Otherwise
+// the server starts where the editor last was, or in the demo project.
+const named = process.argv[2] ?? process.env.RIVE3D_PROJECT;
+let projectDir = resolve(named ?? (await recentProjects()).find((p) => isProject(p.dir))?.dir ?? "../../examples/demo-project");
+if (!isProject(projectDir)) {
   console.error(`No ${PROJECT_FILE} in ${projectDir}`);
   process.exit(1);
 }
 
 let project: Project = await loadProject(projectDir);
-const buildDir = join(projectDir, ".rive3d", "build");
+// The preview's Rive project, and the build's own, so that a build never
+// disturbs the preview. Builds that are kept go to the Build folder.
+let buildDir = join(projectDir, ".rive3d", "build");
+let exportDir = join(projectDir, ".rive3d", "export");
+let outputDir = join(projectDir, "Build");
+await remember(projectDir, project.manifest.name);
 const frameDir = await mkdtemp(join(tmpdir(), "rive3d-"));
 const framePath = join(frameDir, "frame.png");
 
@@ -44,6 +83,8 @@ let pendingScene: OpenDoc | null = null;
 let liveScene: OpenDoc | null = null;
 let playing = false;
 let wantFrame = false;
+/** The frame loop is in the middle of a compile or a frame. */
+let loopBusy = false;
 
 function broadcast(data: string | Buffer): void {
   for (const ws of clients) {
@@ -136,6 +177,7 @@ async function frameLoop(): Promise<never> {
       continue;
     }
     const frameStart = performance.now();
+    loopBusy = true;
     if (pendingScene) {
       const next = pendingScene;
       pendingScene = null;
@@ -163,9 +205,104 @@ async function frameLoop(): Promise<never> {
       }
       stats = { frames: 0, capture: 0, since: now };
     }
+    loopBusy = false;
     const spare = 1000 / 60 - (performance.now() - frameStart);
     await sleep(Math.max(spare, 0));
   }
+}
+
+// ------------------------------------------------------------------ projects
+
+/** A folder as someone typed or pasted it: maybe quoted, maybe under `~`. */
+function typedDir(value: unknown): string {
+  let path = typeof value === "string" ? value.trim().replace(/^(["'])(.*)\1$/, "$2") : "";
+  if (path === "~" || path.startsWith("~/")) path = join(homedir(), path.slice(1));
+  if (!path || !isAbsolute(path)) throw new HttpError(400, "Give the folder's full path, starting from / or ~");
+  return resolve(path);
+}
+
+/**
+ * Makes another folder the open project. Everything of the old one goes:
+ * its Rive process, the scene being previewed and play mode. Every editor
+ * window is told, and loads the new project from scratch.
+ */
+async function switchProject(dir: string): Promise<void> {
+  if (buildBusy) throw new HttpError(409, "A build is running. Try again when it is done.");
+  const next = await loadProject(dir);
+  // Not in the middle of a compile or a frame, which would end up half in each project.
+  while (loopBusy) await sleep(5);
+  rive?.quit();
+  rive = null;
+  pendingScene = null;
+  liveScene = null;
+  playing = false;
+  project = next;
+  projectDir = dir;
+  buildDir = join(dir, ".rive3d", "build");
+  exportDir = join(dir, ".rive3d", "export");
+  outputDir = join(dir, "Build");
+  await remember(dir, next.manifest.name);
+  console.log(`rive3d server: project: ${dir}`);
+  for (const problem of next.problems) console.warn("warning:", problem);
+  broadcast(JSON.stringify({ type: "project", dir }));
+}
+
+/** Whether this system has a folder dialog the server knows how to open. */
+const CAN_CHOOSE_FOLDER = process.platform === "darwin";
+let choosing = false;
+
+/**
+ * Asks for a folder in the system's own dialog, which a browser page cannot
+ * do and learn the path. Null when the dialog is cancelled.
+ */
+function chooseFolder(prompt: string, start: string): Promise<string | null> {
+  if (!CAN_CHOOSE_FOLDER) throw new HttpError(501, "There is no folder dialog on this system yet. Type the path instead.");
+  if (choosing) throw new HttpError(409, "A folder dialog is already open");
+  choosing = true;
+  // The prompt and the folder go in as arguments, never into the script's text.
+  const script = [
+    "on run argv",
+    "activate",
+    "POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))",
+    "end run",
+  ];
+  return new Promise((resolveChoice, reject) => {
+    const proc = spawn("osascript", [...script.flatMap((line) => ["-e", line]), prompt, existsSync(start) ? start : homedir()]);
+    let out = "";
+    let err = "";
+    proc.stdout.on("data", (d) => (out += d));
+    proc.stderr.on("data", (d) => (err += d));
+    const done = (finish: () => void) => {
+      choosing = false;
+      finish();
+    };
+    proc.on("error", (error) => done(() => reject(new HttpError(500, `Could not open the folder dialog: ${error.message}`))));
+    proc.on("exit", (code) => done(() => {
+      const path = out.trim();
+      if (code === 0 && path) resolveChoice(resolve(path));
+      // -128 is the dialog being cancelled.
+      else if (/-128/.test(err)) resolveChoice(null);
+      else reject(new HttpError(500, `The folder dialog failed: ${err.trim() || `exit ${code}`}`));
+    }));
+  });
+}
+
+/** A new project folder: the manifest and a first scene with a camera and a light. */
+async function createProject(dir: string, name: string): Promise<void> {
+  if (isProject(dir)) throw new HttpError(409, `There is already a project in ${dir}. Open it instead.`);
+  const guid = randomUUID();
+  const scene = join(dir, ASSETS_DIR, "scenes", "Main.scene.json");
+  await mkdir(dirname(scene), { recursive: true });
+  if (!existsSync(scene)) {
+    await writeJson(scene, SceneDoc.parse({
+      entities: [
+        { id: "camera", name: "Camera", transform: { position: [0, 1.5, 6] }, components: [{ type: CAMERA, props: { main: true } }] },
+        { id: "light", name: "Directional Light", transform: { position: [3, 5, 3], rotation: [-50, 35, 0] }, components: [{ type: LIGHT, props: { type: "directional" } }] },
+      ],
+    }));
+    await writeJson(scene + META_SUFFIX, { guid } satisfies AssetMeta);
+  }
+  await writeJson(join(dir, PROJECT_FILE), ProjectManifest.parse({ name, scenes: existsSync(scene + META_SUFFIX) ? [(await readJson(scene + META_SUFFIX, AssetMeta)).guid] : [] }));
 }
 
 // ---------------------------------------------------------------------- http
@@ -214,7 +351,7 @@ function send(res: ServerResponse, status: number, value: unknown): void {
 /** Validates the JSON kinds of asset before they are written. */
 function checkedContent(fileName: string, bytes: Buffer): Buffer {
   const type = assetTypeOf(fileName);
-  const schema = type === "scene" ? SceneDoc : type === "material" ? MaterialDoc : type === "prefab" ? PrefabDoc : null;
+  const schema = type === "scene" ? SceneDoc : type === "material" ? MaterialDoc : type === "prefab" ? PrefabDoc : type === "lens" ? LensDoc : null;
   if (!schema) return bytes;
   return Buffer.from(JSON.stringify(schema.parse(JSON.parse(bytes.toString("utf8"))), null, 2) + "\n");
 }
@@ -246,9 +383,6 @@ function runRive(args: string[]): Promise<{ code: number; output: string }> {
 // Rive, which takes a signed-in session. Everything short of that, the
 // check, runs without one.
 
-/** The build has a Rive project of its own, so it never disturbs the preview's. */
-const exportDir = join(projectDir, ".rive3d", "export");
-const outputDir = join(projectDir, "Build");
 let buildBusy = false;
 
 const cleanLines = (output: string) =>
@@ -384,7 +518,7 @@ async function writeBuildScenes(guids: string[]): Promise<void> {
 }
 
 /** The extensions that make a file the kind of asset it is: `.scene.json`, `.glb`. */
-const assetExtension = (fileName: string) => /(\.(scene|material|prefab|component)\.json|\.[^.]+)$/i.exec(fileName)?.[0] ?? "";
+const assetExtension = (fileName: string) => /(\.(scene|material|prefab|component|lens)\.json|\.[^.]+)$/i.exec(fileName)?.[0] ?? "";
 
 function checkedName(name: unknown): string {
   const clean = typeof name === "string" ? name.trim() : "";
@@ -431,6 +565,34 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return send(res, 200, projectPayload());
   }
 
+  if (parts[1] === "projects") {
+    if (req.method === "GET" && !parts[2]) {
+      return send(res, 200, {
+        current: projectDir, recent: (await recentProjects()).filter((p) => isProject(p.dir)), canChoose: CAN_CHOOSE_FOLDER,
+      });
+    }
+    // Answers when the dialog is closed, however long that takes.
+    if (req.method === "POST" && parts[2] === "choose") {
+      const request = JSON.parse((await body(req, 4096)).toString() || "{}");
+      const prompt = request.for === "new" ? "Choose where to keep the new project's folder" : "Choose a project's folder";
+      return send(res, 200, { dir: await chooseFolder(prompt, dirname(projectDir)) });
+    }
+    if (req.method === "POST" && (parts[2] === "open" || parts[2] === "create")) {
+      const request = JSON.parse((await body(req, 4096)).toString() || "{}");
+      const dir = typedDir(request.dir);
+      if (parts[2] === "create") {
+        const name = typeof request.name === "string" ? request.name.trim() : "";
+        if (!name || name.length > 120) throw new HttpError(400, "Give the project a name");
+        await createProject(dir, name);
+      } else if (!isProject(dir)) {
+        throw new HttpError(404, `No ${PROJECT_FILE} in ${dir}`);
+      }
+      await switchProject(dir);
+      return send(res, 200, projectPayload());
+    }
+    throw new HttpError(405, "Method not allowed");
+  }
+
   if (req.method === "POST" && parts[1] === "rescan") {
     project = await loadProject(projectDir);
     return send(res, 200, projectPayload());
@@ -448,7 +610,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method === "PUT" && !parts[3]) {
       if (asset.package !== PROJECT_PACKAGE) throw new HttpError(403, "Package assets are read-only");
       await writeFile(asset.file, checkedContent(asset.file, await body(req)));
-      // The preview is built from files too: a prefab or a material it uses.
+      // The preview is built from files too: a prefab, a material or a lens it uses.
       if (liveScene && asset.guid !== liveScene.guid) pendingScene ??= liveScene;
       return send(res, 200, { ok: true });
     }

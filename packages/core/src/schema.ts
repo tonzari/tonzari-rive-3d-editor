@@ -49,7 +49,7 @@ export const ProjectManifest = z.preprocess(
 );
 export type ProjectManifest = z.infer<typeof ProjectManifest>;
 
-export const AssetType = z.enum(["scene", "model", "material", "shader", "prefab", "component", "texture"]);
+export const AssetType = z.enum(["scene", "model", "material", "shader", "prefab", "component", "texture", "lens"]);
 export type AssetType = z.infer<typeof AssetType>;
 
 /** `<file>.meta`: the stable id that scenes refer to an asset by. */
@@ -78,6 +78,7 @@ export function assetTypeOf(fileName: string): AssetType | null {
   if (lower.endsWith(".material.json")) return "material";
   if (lower.endsWith(".prefab.json")) return "prefab";
   if (lower.endsWith(".component.json")) return "component";
+  if (lower.endsWith(".lens.json")) return "lens";
   if (lower.endsWith(".glb")) return "model";
   if (lower.endsWith(".wgsl")) return "shader";
   if (/\.(png|jpe?g|webp)$/.test(lower)) return "texture";
@@ -85,7 +86,7 @@ export function assetTypeOf(fileName: string): AssetType | null {
 }
 
 export function assetDisplayName(fileName: string): string {
-  return fileName.replace(/\.(scene|material|prefab|component)\.json$/i, "").replace(/\.[^.]+$/, "");
+  return fileName.replace(/\.(scene|material|prefab|component|lens)\.json$/i, "").replace(/\.[^.]+$/, "");
 }
 
 // ---------------------------------------------------------------- components
@@ -143,6 +144,7 @@ export const componentId = (pkg: string, name: string) => `${pkg}/${name}`;
 export const MESH_RENDERER = componentId(CORE_PACKAGE, "MeshRenderer");
 export const CAMERA = componentId(CORE_PACKAGE, "Camera");
 export const LIGHT = componentId(CORE_PACKAGE, "Light");
+export const CAMERA_CONTROL = componentId(CORE_PACKAGE, "CameraControl");
 
 // --------------------------------------------------------------------- scene
 
@@ -237,6 +239,26 @@ export const MaterialDoc = z.object({
 });
 export type MaterialDoc = z.infer<typeof MaterialDoc>;
 
+/**
+ * `*.lens.json`: a preset for a camera's optics, kept apart from any one
+ * camera so that many can start from it. A camera follows its lens in each
+ * value until it is given one of its own.
+ */
+export const LensDoc = z.object({
+  version: z.literal(1).default(1),
+  /** In mm, on a full-frame sensor. */
+  focalLength: z.number().min(1).max(2000).default(35),
+  /** The f-number. Nothing draws with it yet. */
+  aperture: z.number().min(0.5).max(64).default(2.8),
+});
+export type LensDoc = z.infer<typeof LensDoc>;
+
+/** What a camera with no lens asset looks through. */
+export const DEFAULT_LENS: LensDoc = LensDoc.parse({});
+
+/** Every lens sits on a full-frame sensor, 36 by 24 mm. */
+export const SENSOR_HEIGHT = 24;
+
 // ------------------------------------------------------------------- helpers
 
 export function componentOf(entity: Entity, type: string): ComponentInstance | undefined {
@@ -250,9 +272,21 @@ export function resolvedProps(def: ComponentDef | undefined, instance: Component
   return { ...props, ...instance.props };
 }
 
-/** Vertical field of view in degrees for a lens on a sensor, both in mm. */
-export function fovFromLens(focalLength: number, sensorHeight: number): number {
-  return (2 * Math.atan(sensorHeight / (2 * Math.max(focalLength, 0.001))) * 180) / Math.PI;
+/** The keys of a camera's props that its lens fills in while they are unset. */
+export const LENS_KEYS = ["focalLength", "aperture"] as const;
+
+/** What a camera shoots with: each value its own where it has one, else its lens's. */
+export function cameraOptics(lens: LensDoc, props: Record<string, unknown>): Pick<LensDoc, (typeof LENS_KEYS)[number]> {
+  const own = (key: (typeof LENS_KEYS)[number]) => {
+    const value = props[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : lens[key];
+  };
+  return { focalLength: own("focalLength"), aperture: own("aperture") };
+}
+
+/** Vertical field of view in degrees of a lens of this focal length, in mm. */
+export function fovFromLens(focalLength: number): number {
+  return (2 * Math.atan(SENSOR_HEIGHT / (2 * Math.max(focalLength, 0.001))) * 180) / Math.PI;
 }
 
 /** An entity that is an instance of a prefab, with nothing overridden. */

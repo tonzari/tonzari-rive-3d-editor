@@ -40,8 +40,16 @@
         {
           "type": "rive3d.core/Camera",
           "props": {
-            "focalLength": 35,
+            "lens": "example.studio-kit:lenses/35mm Prime.lens.json",
             "main": true
+          }
+        },
+        {
+          "type": "rive3d.core/CameraControl",
+          "props": {},
+          "exposed": {
+            "focalLength": "cameraFocalLength",
+            "aperture": "cameraAperture"
           }
         },
         {
