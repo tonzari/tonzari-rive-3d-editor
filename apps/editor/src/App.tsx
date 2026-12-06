@@ -1,8 +1,9 @@
 import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from "dockview-react";
-import { Hammer, Move3d, Play, Redo2, Rotate3d, Save, Scaling, Square, Undo2 } from "lucide-react";
+import { FlaskConical, Hammer, Move3d, Play, Redo2, Rotate3d, Save, Scaling, Square, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { BuildDialog } from "@/BuildDialog";
+import { api } from "@/lib/api";
 import { connectPreview, setPlaying, usePreview } from "@/lib/preview";
 import { cn } from "@/lib/utils";
 import { Console } from "@/panels/Console";
@@ -106,6 +107,14 @@ function Toolbar() {
           {playing ? <><Square /> Stop</> : <><Play /> Play</>}
         </Button>
       </div>
+      <Button
+        variant="ghost"
+        size="sm"
+        title="Open the newest built .riv in the test page: a container to resize, and what an app can reach in the file"
+        render={<a href={api.buildTestUrl()} target="_blank" rel="noreferrer" />}
+      >
+        <FlaskConical /> Test page
+      </Button>
       <Button variant="secondary" size="sm" disabled={!project} onClick={() => setBuildOpen(true)} title="Build the project, or the open scene, into a .riv file">
         <Hammer /> Build .riv
       </Button>

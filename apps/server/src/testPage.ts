@@ -16,6 +16,10 @@ export interface TestPageOptions {
   height: number;
   /** Names of the project's scenes, offered as suggestions for the `scene` property. */
   scenes: string[];
+  /** When the file was built, in milliseconds since the epoch. */
+  built: number;
+  /** Every built file, newest first, to switch between. */
+  files: string[];
 }
 
 const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -91,7 +95,7 @@ const STYLE = `
 
 // The page's own script. It takes its settings from `window.TEST`.
 const SCRIPT = String.raw`
-  const { fileName, fileUrl, width, height, scenes } = window.TEST;
+  const { fileName, fileUrl, width, height, scenes, built } = window.TEST;
   const $ = (id) => document.getElementById(id);
   const container = $("container"), stage = $("stage"), status = $("status");
   const el = (tag, props = {}, ...children) => {
@@ -161,6 +165,8 @@ const SCRIPT = String.raw`
     sessionStorage.setItem("rive3d-test-fit", $("fit").value);
     log("in", "fit " + $("fit").value);
   };
+  // Another of the project's built files.
+  if ($("file")) $("file").onchange = () => { location.href = "/api/build/test/" + encodeURIComponent($("file").value); };
   $("reload").onclick = () => {
     sessionStorage.setItem("rive3d-test-size", container.clientWidth + "x" + container.clientHeight);
     location.reload();
@@ -228,6 +234,7 @@ const SCRIPT = String.raw`
       ["Artboard", artboard ? artboard.name : "?"],
       ["State machines", artboard && artboard.stateMachines.length ? artboard.stateMachines.map((s) => s.name).join(", ") : "none"],
       ["Authored at", width + " × " + height],
+      ["Built", new Date(built).toLocaleString()],
     ];
     $("facts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]));
     $("surface").textContent = canvas.width + " × " + canvas.height + " px";
@@ -448,7 +455,10 @@ export function testPage(options: TestPageOptions): string {
 <link rel="icon" href="data:,">
 <style>${STYLE}</style>
 <header>
-  <h1>${escapeHtml(options.fileName)}</h1>
+  ${options.files.length > 1
+    ? `<label>File <select id="file">${options.files.map((name) =>
+      `<option value="${escapeHtml(name)}"${name === options.fileName ? " selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select></label>`
+    : `<h1>${escapeHtml(options.fileName)}</h1>`}
   <label>Width <input id="width" type="number" min="80" max="8000" value="${width}"></label>
   <label>Height <input id="height" type="number" min="60" max="8000" value="${height}"></label>
   <label>Size <select id="preset">${presets}<option value="">Custom</option></select></label>
@@ -489,10 +499,33 @@ export function testPage(options: TestPageOptions): string {
 </aside>
 <datalist id="sceneNames"></datalist>
 <script>window.TEST = ${json({
-    fileName: options.fileName, fileUrl: options.fileUrl, width, height, scenes: options.scenes,
+    fileName: options.fileName, fileUrl: options.fileUrl, width, height, scenes: options.scenes, built: options.built,
   })};</script>
 <script src="https://unpkg.com/@rive-app/webgl2@${options.runtime}"></script>
 <script>${SCRIPT}</script>
+</html>
+`;
+}
+
+/** What the test page's address shows before anything has been built. */
+export function emptyTestPage(): string {
+  return `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test page</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { height: 100%; margin: 0; background: #16171b; color: #e6e7ea; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: grid; place-items: center; text-align: center; }
+  p { margin: 4px 0; color: #8f949e; }
+  h1 { margin: 0 0 6px; font-size: 15px; }
+</style>
+<main>
+  <h1>Nothing has been built yet</h1>
+  <p>This page plays a built .riv and lists what an app can reach in it.</p>
+  <p>In the editor, choose <strong>Build .riv</strong> and then <strong>Build</strong>. Reload this page afterwards.</p>
+</main>
 </html>
 `;
 }
