@@ -83,6 +83,8 @@ export function connectPreview(): void {
     else if (msg.type === "stats") usePreview.setState({ fps: msg.fps, captureMs: msg.captureMs });
     else if (msg.type === "playing") usePreview.setState({ playing: msg.on, fps: msg.on ? usePreview.getState().fps : 0 });
     else if (msg.type === "compiled") usePreview.setState({ compiled: msg });
+    // The server has changed project, from this window or another: start over in it.
+    else if (msg.type === "project") window.location.reload();
   };
 }
 

@@ -1,14 +1,16 @@
 // The menu bar at the left of the toolbar. It holds what there is a use for
 // so far, not a full set of menus.
 import { Menubar } from "@base-ui/react/menubar";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub,
+  DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { api } from "@/lib/api";
 import { createAsset, importFiles } from "@/lib/create";
 import { IMPORT_EXTENSIONS } from "@/lib/importModel";
-import { redo, saveScene, undo, useEditor } from "@/store/editor";
+import { ProjectDialog, mayLeaveProject, openProject } from "@/ProjectDialog";
+import { logMessage, redo, saveScene, undo, useEditor } from "@/store/editor";
 
 function Menu({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -27,10 +29,30 @@ export function MenuBar({ onBuild }: { onBuild: () => void }) {
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [projectDialog, setProjectDialog] = useState<"new" | "open" | null>(null);
+  // The other projects opened lately. A change of project reloads the page, so once is enough.
+  const [recent, setRecent] = useState<Array<{ dir: string; name: string }>>([]);
+  useEffect(() => {
+    api.projects().then(({ current, recent }) => setRecent(recent.filter((p) => p.dir !== current)), () => undefined);
+  }, []);
+  const openRecent = (dir: string) => {
+    if (mayLeaveProject()) openProject(dir).catch((error: Error) => logMessage("error", error.message));
+  };
   return (
     <>
       <Menubar className="flex items-center">
         <Menu label="File">
+          <DropdownMenuItem onClick={() => setProjectDialog("new")}>New project…</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => setProjectDialog("open")}>Open project…</DropdownMenuItem>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger disabled={recent.length === 0}>Open recent</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {recent.map((p) => (
+                <DropdownMenuItem key={p.dir} title={p.dir} onClick={() => openRecent(p.dir)}>{p.name}</DropdownMenuItem>
+              ))}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
           <DropdownMenuItem onClick={() => void createAsset("scene")}>New scene…</DropdownMenuItem>
           <DropdownMenuItem disabled={!dirty} onClick={() => void saveScene()}>
             Save <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
@@ -56,6 +78,7 @@ export function MenuBar({ onBuild }: { onBuild: () => void }) {
           </DropdownMenuItem>
         </Menu>
       </Menubar>
+      {projectDialog && <ProjectDialog mode={projectDialog} onClose={() => setProjectDialog(null)} />}
       <input
         ref={fileInput}
         type="file"

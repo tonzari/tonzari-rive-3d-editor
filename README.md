@@ -16,22 +16,20 @@ pnpm install
 pnpm dev
 ```
 
-Open http://localhost:5173. It loads the demo project in `examples/demo-project`.
+Open http://localhost:5173. The first time, it loads the demo project in `examples/demo-project`.
 
 
-## New project
+## Projects
 
-A project is a folder with a `rive3d.project.json` in it. Only the name is needed:
+A project is a folder with a `rive3d.project.json` in it.
 
-```sh
-mkdir my-project
-echo '{ "name": "My Project" }' > my-project/rive3d.project.json
-```
+- **File → New project…** makes one: give it a name and a folder, and it starts with one scene holding a camera and a light.
+- **File → Open project…** opens one by its folder, and **File → Open recent** lists the ones opened lately.
 
-Point the editor at it with an absolute path:
+The editor starts in the project it was last in, and the first time in the demo project. To start in a given one:
 
 ```sh
 RIVE3D_PROJECT=/path/to/my-project pnpm dev
 ```
 
-It opens empty. Make the first scene with **File → New scene**; assets are kept in the project's `Assets` folder, and builds go to its `Build` folder.
+Assets are kept in the project's `Assets` folder, and builds go to its `Build` folder.
