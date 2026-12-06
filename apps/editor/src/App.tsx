@@ -5,12 +5,14 @@ import { Button } from "@/components/ui/button";
 import { BuildDialog } from "@/BuildDialog";
 import { RiveDialog } from "@/RiveDialog";
 import { MenuBar } from "@/MenuBar";
+import { setDock } from "@/lib/dock";
 import { connectPreview, setPlaying, usePreview } from "@/lib/preview";
 import { Console } from "@/panels/Console";
 import { Hierarchy } from "@/panels/Hierarchy";
 import { Inspector } from "@/panels/Inspector";
 import { ProjectPanel } from "@/panels/ProjectPanel";
 import { RenderView } from "@/panels/RenderView";
+import { RivePanel } from "@/panels/RivePanel";
 import { SceneView } from "@/panels/SceneView";
 import {
   deleteEntity, duplicateEntity, loadProject, redo, saveScene, setGizmo, switchTo, undo,
@@ -19,6 +21,7 @@ import {
 
 const panels: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
   hierarchy: () => <Hierarchy />,
+  rive: () => <RivePanel />,
   scene: () => <SceneView />,
   render: () => <RenderView />,
   inspector: () => <Inspector />,
@@ -28,11 +31,13 @@ const panels: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
 
 function layout(event: DockviewReadyEvent): void {
   const { api: dock } = event;
+  setDock(dock);
   dock.addPanel({ id: "scene", component: "scene", title: "Scene" });
   dock.addPanel({ id: "render", component: "render", title: "Riv Render", position: { referencePanel: "scene", direction: "right" } });
   dock.addPanel({ id: "project", component: "project", title: "Project", position: { direction: "below" }, initialHeight: 230 });
   dock.addPanel({ id: "console", component: "console", title: "Console", position: { referencePanel: "project" }, inactive: true });
   dock.addPanel({ id: "hierarchy", component: "hierarchy", title: "Hierarchy", position: { direction: "left" }, initialWidth: 230 });
+  dock.addPanel({ id: "rive", component: "rive", title: "Rive", position: { referencePanel: "hierarchy" }, inactive: true });
   dock.addPanel({ id: "inspector", component: "inspector", title: "Inspector", position: { direction: "right" }, initialWidth: 310 });
   // Sizes given while panels are still being added get redistributed, so
   // set them once the whole layout exists.

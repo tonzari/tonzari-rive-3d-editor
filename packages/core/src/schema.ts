@@ -96,8 +96,9 @@ export const FieldDef = z.object({
   label: z.string().optional(),
   /**
    * `entity` holds the id of another entity of the scene, which the script
-   * gets as an `Entity?` field. `trigger` holds nothing: it names a method
-   * of the script that takes no arguments, for the host to call once exposed.
+   * gets as an `Entity?` field. `trigger` holds nothing: it is an action, a
+   * method of the script that takes no arguments, which runs when its
+   * causes happen. They are chosen per instance; see `ActionRule`.
    */
   type: z.enum(["number", "boolean", "color", "select", "asset", "entity", "trigger"]),
   default: z.unknown(),
@@ -148,14 +149,43 @@ export const CAMERA_CONTROL = componentId(CORE_PACKAGE, "CameraControl");
 
 // --------------------------------------------------------------------- scene
 
+/** Something that has to hold, at the moment an action's cause happens, for the action to run. */
+export const Condition = z.object({
+  /**
+   * What is looked at: the path of a view model property, as `menuOpen` or
+   * `btnPlay/isHover`, or a key that is held, as `@key:space`.
+   */
+  subject: z.string(),
+  op: z.enum(["is", "isNot", "below", "atMost", "above", "atLeast"]).default("is"),
+  /** What it is compared with. Its type says what kind of property the subject is. */
+  value: z.union([z.boolean(), z.number(), z.string()]).default(true),
+});
+export type Condition = z.infer<typeof Condition>;
+
+/**
+ * When an action of a component runs: as any one of `when` happens, if
+ * all of `onlyIf` hold then. A cause is a moment: input to the scene, as
+ * `@click`, or the path of a view model property, a trigger firing or a
+ * boolean turning true. A name that is no property yet becomes a trigger
+ * for the app around the riv to fire.
+ */
+export const ActionRule = z.object({
+  when: z.array(z.string()).default([]),
+  onlyIf: z.array(Condition).default([]),
+});
+export type ActionRule = z.infer<typeof ActionRule>;
+
 export const ComponentInstance = z.object({
   type: z.string(),
   props: z.record(z.unknown()).default({}),
   /**
-   * Field key to the name of a property of the riv's view model. The host
-   * app drives an exposed field by setting that property.
+   * Field key to the property of the riv's view model that drives the
+   * field: a name, or the path to one in a nested view model, as
+   * `settings/volume`.
    */
   exposed: z.record(z.string()).optional(),
+  /** Key of a `trigger` field to when that action runs. */
+  actions: z.record(ActionRule).optional(),
 });
 export type ComponentInstance = z.infer<typeof ComponentInstance>;
 
@@ -452,3 +482,5 @@ export function expandScene(scene: SceneDoc, sources: ExpandSources): ExpandedSc
   }
   return { scene: { ...scene, entities }, origins, problems };
 }
+
+export * from "./outline.ts";

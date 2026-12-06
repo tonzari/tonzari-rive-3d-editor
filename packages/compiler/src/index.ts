@@ -6,16 +6,19 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Euler, MathUtils, Matrix4, Vector3 } from "three";
 import {
-  CAMERA, CAMERA_CONTROL, DEFAULT_LENS, LIGHT, LensDoc, MESH_RENDERER, MaterialDoc, type Entity, type SceneDoc, cameraOptics, expandScene,
+  CAMERA, CAMERA_CONTROL, DEFAULT_LENS, LIGHT, LensDoc, MESH_RENDERER, MaterialDoc, PROPERTY_NAME, type Entity, type RiveOutline,
+  type RiveProperty, SCENE_INPUTS, type SceneDoc, actionRule, cameraOptics, canBind, conditionKind, expandScene, isSceneInput,
   resolvedProps,
 } from "@rive3d/core";
 import { type Project, prefabSources, readJson, resolveAssetRef } from "@rive3d/core/project";
 
 import { FILE_PREFIX, type HostProperty, SCRIPT_DIR, isOwnedFile, patchMarkup, patchYaml, sceneArtboardSize } from "./markup.ts";
-import { parseRml, serializeRml } from "./rml.ts";
+import { riveOutline } from "./outline.ts";
+import { type RmlElement, parseRml, serializeRml } from "./rml.ts";
 
 export type { HostProperty } from "./markup.ts";
 export { isOwnedFile, riveLink } from "./markup.ts";
+export { riveOutline } from "./outline.ts";
 
 /** The size of the scene's artboard in a scene.rml, or null when it cannot be told. */
 export function markupArtboardSize(markup: string): { width: number; height: number } | null {
@@ -31,6 +34,26 @@ export const riveFolder = (projectDir: string) => join(projectDir, "Rive");
 
 /** Where a compile records the view model properties it added, beside scene.rml. Rive skips dot files. */
 const OWNED_FILE = ".rive3d-owned.json";
+
+/** The properties of a Rive folder's main view model that an earlier compile added. */
+async function ownedProperties(dir: string): Promise<string[]> {
+  if (!existsSync(join(dir, OWNED_FILE))) return [];
+  try {
+    const recorded = JSON.parse(await readFile(join(dir, OWNED_FILE), "utf8")).properties;
+    return Array.isArray(recorded) ? recorded.filter((name) => typeof name === "string") : [];
+  } catch {
+    // Unreadable: every property counts as made in Rive, and none is taken out.
+    return [];
+  }
+}
+
+/** What a project's Rive folder holds, for the editor to show, or null when nothing was pulled or pushed yet. */
+export async function readRiveOutline(projectDir: string): Promise<RiveOutline | null> {
+  const dir = riveFolder(projectDir);
+  if (!existsSync(join(dir, "scene.rml"))) return null;
+  return riveOutline(parseRml(await readFile(join(dir, "scene.rml"), "utf8")), await ownedProperties(dir));
+}
+
 /** Files of a Rive project folder that are neither sources nor the compiler's to manage. */
 const KEPT = new Set(["rive.yaml", "scene.rml", OWNED_FILE, "AGENTS.md", "CLAUDE.md", ".gitignore"]);
 
@@ -40,7 +63,6 @@ const MAX_LIGHTS = 4;
 
 /** The view model property that names the current scene and, when set, changes it. */
 export const SCENE_PROPERTY = "scene";
-const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface CompileResult {
   outDir: string;
@@ -181,8 +203,35 @@ const EXPOSURES: Record<string, { kind: HostProperty["kind"]; getter: string; pr
     kind: "color", getter: "getColor", property: "PropertyColor",
     read: (p) => `Vector.xyz(<f32>Color.red(${p}.value) / 255, <f32>Color.green(${p}.value) / 255, <f32>Color.blue(${p}.value) / 255)`,
   },
-  trigger: { kind: "trigger", getter: "getTrigger", property: "PropertyTrigger", read: () => "" },
 };
+/** How a script gets a property of each kind that an action's cause or condition can be. */
+const PROPERTIES: Record<string, { getter: string; property: string } | undefined> = {
+  trigger: { getter: "getTrigger", property: "PropertyTrigger" },
+  boolean: { getter: "getBoolean", property: "PropertyBoolean" },
+  number: { getter: "getNumber", property: "PropertyNumber" },
+  string: { getter: "getString", property: "PropertyString" },
+  enum: { getter: "getEnum", property: "PropertyEnum" },
+};
+const COMPARISONS = { is: "==", isNot: "!=", below: "<", atMost: "<=", above: ">", atLeast: ">=" };
+
+/**
+ * Lines that get a property of the view model `vm` by its path and, when
+ * it is there, run `body` with it as `name`. One of a nested view model is
+ * reached one view model at a time.
+ */
+function reach(path: string[], getter: string, name: string, body: string[]): string[] {
+  const out: string[] = [];
+  let from = "vm";
+  let pad = "        ";
+  path.slice(0, -1).forEach((step, i) => {
+    out.push(`${pad}let ${name}_${i} = ${from}.getViewModel(${asciiString(step)});`, `${pad}if (${name}_${i} != null) {`);
+    from = `${name}_${i}.value`;
+    pad += "    ";
+  });
+  out.push(`${pad}let ${name} = ${from}.${getter}(${asciiString(path[path.length - 1])});`, `${pad}if (${name} != null) {`, ...body.map((line) => `${pad}    ${line}`), `${pad}}`);
+  for (let i = path.length - 1; i > 0; i--) out.push(`${"        " + "    ".repeat(i - 1)}}`);
+  return out;
+}
 
 /** A name Rive accepts for a project: lower case letters, digits and underscores. */
 export const riveName = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "scene";
@@ -220,6 +269,26 @@ export async function compileScenes(
     if (!textures.has(name)) textures.set(name, image());
     return [...textures.keys()].indexOf(name);
   };
+  // What the project's Rive folder already holds decides what an exposed
+  // field is: a name that is a property made in Rive is bound to as it is,
+  // any other becomes a property the compiler adds and keeps.
+  const source = options.source ? resolve(options.source) : null;
+  const inPlace = source === resolve(outDir);
+  const base = source && existsSync(join(source, "scene.rml")) ? source : null;
+  // The scene property is the compiler's whatever the record says.
+  const previouslyOwned = base ? [...new Set([SCENE_PROPERTY, ...(await ownedProperties(base))])] : [];
+  const baseMarkup: RmlElement | null = base ? parseRml(await readFile(join(base, "scene.rml"), "utf8")) : null;
+  const madeInRive = new Map<string, RiveProperty>();
+  const inRiveFile = new Map<string, RiveProperty>();
+  if (baseMarkup) {
+    for (const property of riveOutline(baseMarkup, previouslyOwned).properties) {
+      if (!inRiveFile.has(property.path)) inRiveFile.set(property.path, property);
+      if (property.origin === "rive" && !madeInRive.has(property.path)) madeInRive.set(property.path, property);
+    }
+  }
+  /** Conditions on properties the Rive file lacks, to check once every scene has said what it adds. */
+  const unchecked: Array<{ where: string; subject: string; kind: string }> = [];
+
   const sceneNames = scenes.map((scene) => asciiString(scene.name).slice(1, -1));
   const properties = new Map<string, HostProperty>([
     [SCENE_PROPERTY, { name: SCENE_PROPERTY, kind: "string", value: sceneNames[0], direction: "both" }],
@@ -361,6 +430,7 @@ export async function compileScenes(
         const name = `b${behaviours.length}`;
         const lines = [`    let ${name} = new C${typeIndex}();`];
         const bindings: string[] = [];
+        const inputs: string[] = [];
         for (const field of def.fields) {
           if (field.type === "entity") {
             const target = typeof props[field.key] === "string" ? indexOf.get(props[field.key] as string) : undefined;
@@ -378,50 +448,246 @@ export async function compileScenes(
           }
           if (literal !== null) lines.push(`    ${name}.${field.key} = ${literal};`);
 
+          const where = `${entity.name}: ${def.name}'s ${field.label ?? field.key}`;
+
+          // An action runs as any of its causes happens, if its conditions
+          // hold then. What runs it is an object the causes share; with
+          // conditions, one of a class of its own that checks them first.
+          if (field.type === "trigger") {
+            const rule = actionRule(instance, field.key);
+            if (rule.when.length === 0) {
+              if (rule.onlyIf.length > 0) warnings.push(`${where} has conditions but nothing that causes it, so it never runs`);
+              continue;
+            }
+            const base = `A${typeIndex}_${field.key}`;
+            if (!bindingClasses.has(base)) {
+              bindingClasses.set(base, [
+                `class ${base} {`,
+                `    b: C${typeIndex};`,
+                "",
+                `    constructor(b: C${typeIndex}) {`,
+                "        this.b = b;",
+                "    }",
+                "",
+                "    run(): void {",
+                `        this.b.${field.key}();`,
+                "    }",
+                "}",
+              ].join("\n"));
+            }
+            const action = `${name}_${field.key}`;
+            let actionClass = base;
+            const fields: string[] = [];
+            const checks: string[] = [];
+            for (const condition of rule.onlyIf) {
+              const literal = typeof condition.value === "string" ? asciiString(condition.value) : String(condition.value);
+              const test = (left: string) => `${left} ${COMPARISONS[condition.op]} ${literal}`;
+              if (isSceneInput(condition.subject)) {
+                const input = SCENE_INPUTS.find((i) => i.id === condition.subject);
+                if (!input || !("key" in input) || typeof condition.value !== "boolean") {
+                  warnings.push(`${where} has a condition on "${condition.subject}", which is nothing that can be checked, so it is left out`);
+                  continue;
+                }
+                checks.push(`        if (!(${test(`this.b.scene.input.isDown(Key.${input.key})`)})) {`, "            ok = false;", "        }");
+                continue;
+              }
+              const known = inRiveFile.get(condition.subject);
+              const kind = known?.kind ?? conditionKind(condition.value);
+              const access = PROPERTIES[kind];
+              const fits = kind === conditionKind(condition.value) || (kind === "enum" && typeof condition.value === "string");
+              if (!access || kind === "trigger" || !fits) {
+                warnings.push(`${where} has a condition on "${condition.subject}", which is a ${kind} in the Rive file and cannot be compared with ${literal}, so it is left out`);
+                continue;
+              }
+              if (!known) unchecked.push({ where, subject: condition.subject, kind });
+              const c = `c${fields.length}`;
+              fields.push(`    ${c}: ${access.property}? = null;`);
+              // A property that is not there holds nothing, so the action does not run.
+              checks.push(
+                `        let ${c} = this.${c};`,
+                `        if (${c} != null) {`,
+                `            if (!(${test(`${c}.value`)})) {`,
+                "                ok = false;",
+                "            }",
+                "        } else {",
+                "            ok = false;",
+                "        }",
+              );
+              bindings.push(...reach(condition.subject.split("/"), access.getter, `q${behaviours.length}_${bindings.length}`, [`${action}.${c} = q${behaviours.length}_${bindings.length};`]));
+            }
+            if (checks.length > 0) {
+              actionClass = `${base}_${sceneIndex}_${behaviours.length}`;
+              bindingClasses.set(actionClass, [
+                `class ${actionClass} extends ${base} {`,
+                ...fields,
+                "",
+                `    constructor(b: C${typeIndex}) {`,
+                "        super(b);",
+                "    }",
+                "",
+                "    override run(): void {",
+                "        let ok = true;",
+                ...checks,
+                "        if (ok) {",
+                `            this.b.${field.key}();`,
+                "        }",
+                "    }",
+                "}",
+              ].join("\n"));
+            }
+            lines.push(`    let ${action} = new ${actionClass}(${name});`);
+
+            for (const cause of new Set(rule.when)) {
+              // Input to the scene gets a behaviour of its own that hears it.
+              if (isSceneInput(cause)) {
+                const input = SCENE_INPUTS.find((i) => i.id === cause);
+                if (!input) {
+                  warnings.push(`${where} is set to "${cause}", which is not something that can cause it`);
+                  continue;
+                }
+                const className = `I${typeIndex}_${field.key}_${input.id.replace(/\W+/g, "")}`;
+                if (!bindingClasses.has(className)) {
+                  bindingClasses.set(className, [
+                    `class ${className} extends Behaviour {`,
+                    `    a: ${base};`,
+                    "",
+                    `    constructor(a: ${base}) {`,
+                    "        super();", "        this.a = a;",
+                    "    }",
+                    "",
+                    ...("key" in input ? [
+                      "    override onKey(key: i32, down: bool): void {",
+                      `        if (down && key == Key.${input.key}) {`,
+                      "            this.a.run();",
+                      "        }",
+                      "    }",
+                    ] : [
+                      "    override onPointerDown(x: f32, y: f32): void {",
+                      "        this.a.run();",
+                      "    }",
+                    ]),
+                    "}",
+                  ].join("\n"));
+                }
+                inputs.push(`new ${className}(${action})`);
+                continue;
+              }
+              // A property made in Rive is listened to as it is. Any other
+              // name is a trigger the compiler adds, for the app to fire.
+              const existing = madeInRive.get(cause);
+              const kind = existing?.kind ?? "trigger";
+              if (existing && !canBind("trigger", existing.kind)) {
+                warnings.push(`${where} is set to happen with "${cause}", which is a ${existing.kind} in the Rive file and cannot cause it`);
+                continue;
+              }
+              if (!existing) {
+                if (cause.includes("/")) {
+                  warnings.push(`${where} is set to happen with "${cause}", which is not in the Rive file`);
+                  continue;
+                }
+                if (!PROPERTY_NAME.test(cause) || cause === SCENE_PROPERTY) {
+                  warnings.push(`${where} is set to happen with "${cause}", which is not a name a property can have`);
+                  continue;
+                }
+                const known = properties.get(cause);
+                if (known && (known.kind !== "trigger" || known.direction !== "in")) {
+                  warnings.push(`${where} is set to happen with "${cause}", which is already a ${known.kind} property of another kind`);
+                  continue;
+                }
+                if (!known) properties.set(cause, { name: cause, kind: "trigger", direction: "in" });
+              }
+              const access = PROPERTIES[kind]!;
+              const className = `X${typeIndex}_${field.key}_${kind}`;
+              if (!bindingClasses.has(className)) {
+                bindingClasses.set(className, [
+                  `class ${className} extends Binding {`,
+                  `    a: ${base};`,
+                  `    p: ${access.property};`,
+                  "",
+                  `    constructor(a: ${base}, p: ${access.property}) {`,
+                  "        super();", "        this.a = a;", "        this.p = p;",
+                  "    }",
+                  "",
+                  `    static changed(self: ${className}): void {`,
+                  // A boolean causes it by turning true.
+                  ...(kind === "boolean" ? ["        if (self.p.value) {", "            self.a.run();", "        }"] : ["        self.a.run();"]),
+                  "    }",
+                  "",
+                  "    override attach(): void {",
+                  `        this.p.addListenerWith(this, ${className}.changed);`,
+                  "    }",
+                  "",
+                  "    override detach(): void {",
+                  `        this.p.removeListenerWith(this, ${className}.changed);`,
+                  "    }",
+                  "}",
+                ].join("\n"));
+              }
+              const p = `p${behaviours.length}_${bindings.length}`;
+              bindings.push(...reach(existing ? cause.split("/") : [cause], access.getter, p, [`scene.bindings.push(new ${className}(${action}, ${p}));`]));
+            }
+            continue;
+          }
+
           const property = instance.exposed?.[field.key];
           const exposure = EXPOSURES[field.type];
           if (property === undefined) continue;
-          const where = `${entity.name}: ${def.name}'s ${field.label ?? field.key}`;
           if (!exposure) {
             warnings.push(`${where} cannot be exposed: the host has no value of that kind`);
             continue;
           }
-          if (!IDENTIFIER.test(property) || property === SCENE_PROPERTY) {
-            warnings.push(`${where} is exposed as "${property}", which is not a name a property can have`);
-            continue;
+          // A property made in Rive is bound to and otherwise left alone:
+          // its kind and its starting value are the Rive file's.
+          const existing = madeInRive.get(property);
+          let bound: { getter: string; property: string } = exposure;
+          let suffix = "";
+          if (existing) {
+            if (!canBind(field.type, existing.kind)) {
+              warnings.push(`${where} is connected to "${property}", which is a ${existing.kind} in the Rive file and cannot drive it`);
+              continue;
+            }
+            if (existing.kind !== exposure.kind) {
+              bound = PROPERTIES[existing.kind]!;
+              suffix = `_${existing.kind}`;
+            }
+          } else {
+            if (property.includes("/")) {
+              warnings.push(`${where} is connected to "${property}", which is not in the Rive file`);
+              continue;
+            }
+            if (!PROPERTY_NAME.test(property) || property === SCENE_PROPERTY) {
+              warnings.push(`${where} is exposed as "${property}", which is not a name a property can have`);
+              continue;
+            }
+            if (literal === null) {
+              warnings.push(`${where} is exposed but has no value to start with`);
+              continue;
+            }
+            const known = properties.get(property);
+            if (known && (known.kind !== exposure.kind || known.direction !== "in")) {
+              warnings.push(`${where} is exposed as "${property}", which is already a ${known.kind} property of another kind`);
+              continue;
+            }
+            if (!known) properties.set(property, { name: property, kind: exposure.kind, value: props[field.key] as HostProperty["value"], direction: "in" });
           }
-          const value = exposure.kind === "trigger" ? undefined : (props[field.key] as HostProperty["value"]);
-          if (exposure.kind !== "trigger" && literal === null) {
-            warnings.push(`${where} is exposed but has no value to start with`);
-            continue;
-          }
-          const known = properties.get(property);
-          if (known && (known.kind !== exposure.kind || known.direction !== "in")) {
-            warnings.push(`${where} is exposed as "${property}", which is already a ${known.kind} property of another kind`);
-            continue;
-          }
-          if (!known) properties.set(property, { name: property, kind: exposure.kind, value, direction: "in" });
-          const className = `X${typeIndex}_${field.key}`;
+          const className = `X${typeIndex}_${field.key}${suffix}`;
           if (!bindingClasses.has(className)) {
-            const assign = exposure.kind === "trigger"
-              ? `self.b.${field.key}();`
-              : `self.b.${field.key} = ${exposure.read("self.p")};`;
             bindingClasses.set(className, [
               `class ${className} extends Binding {`,
               `    b: C${typeIndex};`,
-              `    p: ${exposure.property};`,
+              `    p: ${bound.property};`,
               "",
-              `    constructor(b: C${typeIndex}, p: ${exposure.property}) {`,
+              `    constructor(b: C${typeIndex}, p: ${bound.property}) {`,
               "        super();", "        this.b = b;", "        this.p = p;",
               "    }",
               "",
               `    static changed(self: ${className}): void {`,
-              `        ${assign}`,
+              `        self.b.${field.key} = ${exposure.read("self.p")};`,
               "    }",
               "",
               "    override attach(): void {",
               // The host may have set the value before this scene loaded.
-              ...(exposure.kind === "trigger" ? [] : [`        ${className}.changed(this);`]),
+              `        ${className}.changed(this);`,
               `        this.p.addListenerWith(this, ${className}.changed);`,
               "    }",
               "",
@@ -432,14 +698,12 @@ export async function compileScenes(
             ].join("\n"));
           }
           const p = `p${behaviours.length}_${bindings.length}`;
-          bindings.push(
-            `        let ${p} = vm.${exposure.getter}(${asciiString(property)});`,
-            `        if (${p} != null) {`,
-            `            scene.bindings.push(new ${className}(${name}, ${p}));`,
-            "        }",
-          );
+          bindings.push(...reach(existing ? property.split("/") : [property], bound.getter, p, [`scene.bindings.push(new ${className}(${name}, ${p}));`]));
         }
         lines.push(`    ${name}.entity = scene.entities[${index}];`, `    ${name}.scene = scene;`, `    out.push(${name});`);
+        for (const [i, input] of inputs.entries()) {
+          lines.push(`    let ${name}_i${i} = ${input};`, `    ${name}_i${i}.entity = ${name}.entity;`, `    ${name}_i${i}.scene = scene;`, `    out.push(${name}_i${i});`);
+        }
         if (bindings.length > 0) lines.push("    if (vm != null) {", ...bindings, "    }");
         behaviours.push(lines.join("\n"));
         for (const event of def.events) {
@@ -482,12 +746,14 @@ export async function compileScenes(
   }
 
   const warnings = allWarnings;
+  for (const { where, subject, kind } of unchecked) {
+    const added = properties.get(subject);
+    if (!added) warnings.push(`${where} has a condition on "${subject}", which is not in the Rive file, so it never runs`);
+    else if (added.kind !== kind) warnings.push(`${where} has a condition on "${subject}", which is a ${added.kind}, so it never runs`);
+  }
   const { width, height } = project.manifest.render;
   if (scenes.length > 100) throw new Error("A riv holds at most 100 scenes");
 
-  const source = options.source ? resolve(options.source) : null;
-  const inPlace = source === resolve(outDir);
-  const base = source && existsSync(join(source, "scene.rml")) ? source : null;
   /** Every file of the Rive project this compile writes, by its path in it. */
   const written = new Set<string>();
   const put = async (path: string, content: Buffer | string) => {
@@ -533,8 +799,8 @@ export async function compileScenes(
     ...(used("Vector") ? ['import { Vector } from "rive/vector";'] : []),
     ...(used("Color") ? ['import { Color } from "rive/color";'] : []),
     // `createBehaviours` takes the view model whether or not a scene binds to it.
-    `import { ${["ViewModel", ...["PropertyNumber", "PropertyBoolean", "PropertyString", "PropertyColor", "PropertyTrigger"].filter(used)].join(", ")} } from "rive/data";`,
-    `import { Behaviour, ${used("Binding") ? "Binding, " : ""}Scene } from "./engine";`,
+    `import { ${["ViewModel", ...["PropertyNumber", "PropertyBoolean", "PropertyString", "PropertyColor", "PropertyTrigger", "PropertyEnum"].filter(used)].join(", ")} } from "rive/data";`,
+    `import { Behaviour, ${used("Binding") ? "Binding, " : ""}${used("Key") ? "Key, " : ""}Scene } from "./engine";`,
     ...scripts.map((script, i) => `import { ${script.className} as C${i} } from "./components/c${i}";`),
     "",
     ...classes.flatMap((c) => [c, ""]),
@@ -607,16 +873,7 @@ export async function compileScenes(
     }
   }
 
-  let previouslyOwned: string[] = [];
-  if (base && existsSync(join(base, OWNED_FILE))) {
-    try {
-      const recorded = JSON.parse(await readFile(join(base, OWNED_FILE), "utf8")).properties;
-      if (Array.isArray(recorded)) previouslyOwned = recorded.filter((name) => typeof name === "string");
-    } catch {
-      // Unreadable: nothing is taken out of the view model this time.
-    }
-  }
-  const markup = patchMarkup(base ? parseRml(await readFile(join(base, "scene.rml"), "utf8")) : null, {
+  const markup = patchMarkup(baseMarkup, {
     width, height, properties: [...properties.values()], assets, written, previouslyOwned,
   });
   warnings.push(...markup.warnings);

@@ -11,13 +11,13 @@ import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:pa
 import { randomUUID } from "node:crypto";
 import { type WebSocket, WebSocketServer } from "ws";
 import {
-  type HostProperty, type SceneInput, compileScenes, isOwnedFile, markupArtboardSize, riveFolder, riveLink, riveName,
+  type HostProperty, type SceneInput, compileScenes, isOwnedFile, markupArtboardSize, readRiveOutline, riveFolder, riveLink, riveName,
 } from "@rive3d/compiler";
 import {
   ASSETS_DIR, AssetMeta, CAMERA, LIGHT, META_SUFFIX, LensDoc, MaterialDoc, PROJECT_FILE, PROJECT_PACKAGE, PrefabDoc,
-  ProjectManifest, SceneDoc, assetTypeOf,
+  ProjectManifest, type RiveOutline, SceneDoc, type SceneConnections, assetTypeOf, expandScene, sceneConnections,
 } from "@rive3d/core";
-import { type Project, buildScenes, loadProject, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
+import { type Project, buildScenes, loadProject, prefabSources, readJson, resolveAssetRef, writeJson } from "@rive3d/core/project";
 import { RiveSession } from "./rive.ts";
 import { emptyTestPage, testPage } from "./testPage.ts";
 
@@ -616,6 +616,39 @@ async function riveStatus() {
   };
 }
 
+/**
+ * What the Rive folder holds, read from the markup the last pull or push
+ * left there, and what the saved scenes of the build list connect to it.
+ */
+async function riveOutlinePayload() {
+  const file = join(riveFolder(projectDir), "scene.rml");
+  let outline: RiveOutline | null = null;
+  let problem: string | null = null;
+  try {
+    outline = await readRiveOutline(projectDir);
+  } catch (error) {
+    problem = (error as Error).message;
+  }
+  const connections: SceneConnections = { exposures: [], emissions: [] };
+  const sources = await prefabSources(project);
+  for (const asset of buildScenes(project)) {
+    try {
+      const { scene } = expandScene(await readJson(asset.file, SceneDoc), sources);
+      const found = sceneConnections(asset, scene, (type) => project.components.get(type));
+      connections.exposures.push(...found.exposures);
+      connections.emissions.push(...found.emissions);
+    } catch {
+      // A scene that does not read is reported where it is opened and built.
+    }
+  }
+  return {
+    outline, problem, connections,
+    linked: await linkedFile(),
+    /** When the markup last changed: the last pull, or the push that followed it. */
+    syncedAt: existsSync(file) ? (await stat(file)).mtimeMs : null,
+  };
+}
+
 const sceneSizeOnDisk = async () => {
   const file = join(riveFolder(projectDir), "scene.rml");
   return existsSync(file) ? markupArtboardSize(await readFile(file, "utf8")) : null;
@@ -969,6 +1002,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   if (parts[1] === "rive") {
     if (req.method === "GET" && !parts[2]) return send(res, 200, await riveStatus());
+    if (req.method === "GET" && parts[2] === "outline") return send(res, 200, await riveOutlinePayload());
     if (req.method !== "POST") throw new HttpError(405, "Method not allowed");
     const linked = await linkedFile();
 
