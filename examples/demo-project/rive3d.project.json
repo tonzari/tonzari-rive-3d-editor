@@ -1,0 +1,12 @@
+{
+  "name": "Demo Project",
+  "version": "0.1.0",
+  "mainScene": "project:scenes/Main.scene.json",
+  "packages": {
+    "example.studio-kit": "file:../packages/studio-kit"
+  },
+  "render": {
+    "width": 960,
+    "height": 540
+  }
+}

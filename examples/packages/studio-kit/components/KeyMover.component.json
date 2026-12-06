@@ -1,0 +1,9 @@
+{
+  "name": "KeyMover",
+  "displayName": "Key Mover",
+  "description": "Moves the entity over the ground with WASD or the arrow keys.",
+  "script": "KeyMover.as",
+  "fields": [
+    { "key": "speed", "label": "Speed", "type": "number", "default": 3, "min": 0, "max": 30, "step": 0.5, "unit": "/s" }
+  ]
+}

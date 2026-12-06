@@ -1,0 +1,10 @@
+{
+  "name": "MeshRenderer",
+  "displayName": "Mesh Renderer",
+  "description": "Draws a model with a material.",
+  "preview": "mesh",
+  "fields": [
+    { "key": "mesh", "label": "Mesh", "type": "asset", "assetType": "model", "default": null },
+    { "key": "material", "label": "Material", "type": "asset", "assetType": "material", "default": null }
+  ]
+}

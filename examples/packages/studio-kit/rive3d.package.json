@@ -1,0 +1,7 @@
+{
+  "name": "example.studio-kit",
+  "displayName": "Studio Kit",
+  "version": "0.1.0",
+  "description": "An example package kept outside any project: a lens kit, a lighting rig and two surface shaders.",
+  "dependencies": {}
+}

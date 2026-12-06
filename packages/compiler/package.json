@@ -1,0 +1,9 @@
+{
+  "name": "@rive3d/compiler",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "typecheck": "tsc -p ." },
+  "dependencies": { "@rive3d/core": "workspace:*", "three": "^0.171.0" },
+  "devDependencies": { "typescript": "^5.8.0", "@types/node": "^24.0.0", "@types/three": "^0.171.0" }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Spin",
+  "displayName": "Spin",
+  "description": "Turns the entity at a steady rate.",
+  "script": "Spin.as",
+  "fields": [
+    { "key": "speed", "label": "Speed", "type": "number", "default": 45, "min": -720, "max": 720, "step": 5, "unit": "°/s" },
+    { "key": "axis", "label": "Axis", "type": "select", "options": ["x", "y", "z"], "default": "y" }
+  ]
+}

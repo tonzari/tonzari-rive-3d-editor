@@ -1,0 +1,10 @@
+name: preview_spike
+main: main
+scripting: wasm
+artboard:
+  width: 960
+  height: 540
+  background: "#14161A"
+logs:
+  file: build/rive.log
+  problems: build/problems.log

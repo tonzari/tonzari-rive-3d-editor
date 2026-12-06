@@ -1,0 +1,6 @@
+{
+  "name": "rive3d.core",
+  "displayName": "Core",
+  "version": "0.1.0",
+  "description": "Primitive meshes, the standard material, and the camera, light and mesh components."
+}

@@ -1,0 +1,11 @@
+{
+  "name": "rive-3d-preview-spike",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

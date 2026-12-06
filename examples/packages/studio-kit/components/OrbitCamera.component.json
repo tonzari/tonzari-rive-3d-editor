@@ -1,0 +1,10 @@
+{
+  "name": "OrbitCamera",
+  "displayName": "Orbit Camera",
+  "description": "Drag in the riv to orbit this entity around a point. Put it on a camera.",
+  "script": "OrbitCamera.as",
+  "fields": [
+    { "key": "targetY", "label": "Target height", "type": "number", "default": 1, "min": -20, "max": 20, "step": 0.1 },
+    { "key": "sensitivity", "label": "Sensitivity", "type": "number", "default": 0.4, "min": 0.05, "max": 2, "step": 0.05, "unit": "°/px" }
+  ]
+}

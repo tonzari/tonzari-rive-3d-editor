@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "settings": {
+    "background": [
+      0.07,
+      0.075,
+      0.09
+    ],
+    "ambient": [
+      0.22,
+      0.23,
+      0.27
+    ]
+  },
+  "entities": [
+    {
+      "id": "camera",
+      "name": "Main Camera",
+      "transform": {
+        "position": [
+          0,
+          2.6,
+          8.5
+        ],
+        "rotation": [
+          -12,
+          0,
+          0
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/Camera",
+          "props": {
+            "focalLength": 35,
+            "main": true
+          }
+        },
+        {
+          "type": "example.studio-kit/OrbitCamera",
+          "props": {}
+        }
+      ]
+    },
+    {
+      "id": "rig",
+      "name": "Three Point Lighting"
+    },
+    {
+      "id": "key",
+      "name": "Key Light",
+      "parent": "rig",
+      "transform": {
+        "position": [
+          4,
+          5,
+          4
+        ],
+        "rotation": [
+          -40,
+          45,
+          0
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/Light",
+          "props": {
+            "type": "directional",
+            "color": [
+              1,
+              0.96,
+              0.9
+            ],
+            "intensity": 1.1
+          }
+        }
+      ]
+    },
+    {
+      "id": "fill",
+      "name": "Fill Light",
+      "parent": "rig",
+      "transform": {
+        "position": [
+          -5,
+          2.5,
+          3
+        ],
+        "rotation": [
+          -20,
+          -60,
+          0
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/Light",
+          "props": {
+            "type": "directional",
+            "color": [
+              0.75,
+              0.85,
+              1
+            ],
+            "intensity": 0.4
+          }
+        }
+      ]
+    },
+    {
+      "id": "floor",
+      "name": "Floor",
+      "transform": {
+        "scale": [
+          14,
+          1,
+          14
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Plane.glb",
+            "material": "example.studio-kit:materials/Checker Floor.material.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cube",
+      "name": "Cube",
+      "transform": {
+        "position": [
+          -2.4,
+          0.75,
+          0
+        ],
+        "rotation": [
+          0,
+          25,
+          0
+        ],
+        "scale": [
+          1.5,
+          1.5,
+          1.5
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Cube.glb",
+            "material": "project:materials/Orange.material.json"
+          }
+        },
+        {
+          "type": "example.studio-kit/Spin",
+          "props": {
+            "speed": 60
+          }
+        }
+      ]
+    },
+    {
+      "id": "sphere",
+      "name": "Sphere",
+      "transform": {
+        "position": [
+          2.4,
+          0.9,
+          0.4
+        ],
+        "scale": [
+          1.8,
+          1.8,
+          1.8
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Sphere.glb",
+            "material": "example.studio-kit:materials/Rim Glow.material.json"
+          }
+        }
+      ]
+    },
+    {
+      "id": "character",
+      "name": "Character",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "project:models/character.glb",
+            "material": null
+          }
+        },
+        {
+          "type": "example.studio-kit/KeyMover",
+          "props": {}
+        }
+      ]
+    }
+  ]
+}
