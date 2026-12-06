@@ -1,0 +1,221 @@
+// The hand-editing view: the open scene drawn with three.js, with orbit
+// navigation and a transform gizmo on the selection. It approximates the
+// runtime's look; the Riv Render panel is the truth.
+import { type Entity, MESH_RENDERER, type SceneDoc, fovFromLens, resolvedProps } from "@rive3d/core";
+import { GizmoHelper, GizmoViewport, Grid, OrbitControls, TransformControls, useGLTF } from "@react-three/drei";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
+import { assetUrl } from "@/lib/api";
+import {
+  ASSET_DRAG_TYPE, applyAsset, componentDef, loadMaterial, resolveAsset, select, updateEntity, useEditor,
+} from "@/store/editor";
+
+const DEG = Math.PI / 180;
+/** The three.js object of each entity, for the gizmo and the selection box. */
+const objects = new Map<string, THREE.Object3D>();
+
+function Model({ guid, materialRef }: { guid: string; materialRef: unknown }) {
+  const gltf = useGLTF(assetUrl(guid));
+  const materialAsset = resolveAsset(materialRef);
+  const material = useEditor((s) => (materialAsset ? s.materials[materialAsset.guid] : undefined));
+  useEffect(() => {
+    if (materialAsset) void loadMaterial(materialAsset.guid);
+  }, [materialAsset]);
+
+  // The runtime shades with diffuse light only, so Lambert is the closest
+  // stock material; the tint multiplies the model's own colours as it does there.
+  const scene = useMemo(() => {
+    const tint = material?.color ?? [1, 1, 1];
+    const clone = gltf.scene.clone(true);
+    clone.traverse((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const source = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+      const base = source?.color ?? new THREE.Color(1, 1, 1);
+      const color = new THREE.Color().setRGB(tint[0], tint[1], tint[2], THREE.SRGBColorSpace).multiply(base);
+      mesh.material = new THREE.MeshLambertMaterial({ color });
+    });
+    return clone;
+  }, [gltf, material]);
+  return <primitive object={scene} />;
+}
+
+function CameraGizmo({ props }: { props: Record<string, unknown> }) {
+  const ref = useRef<THREE.PerspectiveCamera>(null);
+  const helper = useRef<THREE.CameraHelper | null>(null);
+  const scene = useThree((s) => s.scene);
+  const { width, height } = useEditor((s) => s.project!.manifest.render);
+  const fov = fovFromLens(Number(props.focalLength), Number(props.sensorHeight));
+  useEffect(() => {
+    if (!ref.current) return;
+    const h = new THREE.CameraHelper(ref.current);
+    helper.current = h;
+    scene.add(h);
+    return () => {
+      scene.remove(h);
+      h.dispose();
+    };
+  }, [scene]);
+  useFrame(() => {
+    ref.current?.updateProjectionMatrix();
+    helper.current?.update();
+  });
+  // Far is clamped so the frustum drawing stays a readable size.
+  return <perspectiveCamera ref={ref} fov={fov} aspect={width / height} near={Number(props.near)} far={Math.min(Number(props.far), 4)} />;
+}
+
+function LightGizmo({ props }: { props: Record<string, unknown> }) {
+  const light = useRef<THREE.DirectionalLight>(null);
+  const target = useRef<THREE.Object3D>(null);
+  const [r, g, b] = props.color as number[];
+  const color = useMemo(() => new THREE.Color(r, g, b), [r, g, b]);
+  // three.js divides diffuse light by pi where the runtime does not.
+  const intensity = Number(props.intensity) * Math.PI;
+  useLayoutEffect(() => {
+    if (light.current && target.current) light.current.target = target.current;
+  }, []);
+  if (props.type === "point") {
+    return (
+      <>
+        <pointLight color={color} intensity={intensity} distance={Number(props.range)} decay={0} />
+        <mesh>
+          <sphereGeometry args={[0.12, 12, 8]} />
+          <meshBasicMaterial color={color} wireframe />
+        </mesh>
+      </>
+    );
+  }
+  return (
+    <>
+      <directionalLight ref={light} color={color} intensity={intensity} />
+      <object3D ref={target} position={[0, 0, -1]} />
+      <mesh>
+        <sphereGeometry args={[0.12, 12, 8]} />
+        <meshBasicMaterial color={color} wireframe />
+      </mesh>
+      <arrowHelper args={[new THREE.Vector3(0, 0, -1), new THREE.Vector3(), 0.9, color, 0.2, 0.1]} />
+    </>
+  );
+}
+
+function EntityNode({ entity, scene }: { entity: Entity; scene: SceneDoc }) {
+  const children = scene.entities.filter((e) => e.parent === entity.id);
+  const { position, rotation, scale } = entity.transform;
+  if (!entity.enabled) return null;
+  return (
+    <group
+      ref={(object) => {
+        if (object) objects.set(entity.id, object);
+        else objects.delete(entity.id);
+      }}
+      position={position}
+      rotation={[rotation[0] * DEG, rotation[1] * DEG, rotation[2] * DEG]}
+      scale={scale}
+      onClick={(event) => {
+        event.stopPropagation();
+        select(entity.id);
+      }}
+    >
+      {entity.components.map((component, index) => {
+        const def = componentDef(component.type);
+        const props = resolvedProps(def, component);
+        if (component.type === MESH_RENDERER) {
+          const mesh = resolveAsset(props.mesh);
+          return mesh ? (
+            <Suspense key={index} fallback={null}>
+              <Model guid={mesh.guid} materialRef={props.material} />
+            </Suspense>
+          ) : null;
+        }
+        if (def?.preview === "camera") return <CameraGizmo key={index} props={props} />;
+        if (def?.preview === "light") return <LightGizmo key={index} props={props} />;
+        return null;
+      })}
+      {children.map((child) => <EntityNode key={child.id} entity={child} scene={scene} />)}
+    </group>
+  );
+}
+
+function SelectionBox() {
+  const selectedId = useEditor((s) => s.selectedId);
+  const helper = useMemo(() => new THREE.Box3Helper(new THREE.Box3(), 0x4d9bff), []);
+  useFrame(() => {
+    const object = selectedId ? objects.get(selectedId) : undefined;
+    helper.visible = false;
+    if (!object) return;
+    helper.box.setFromObject(object);
+    helper.visible = !helper.box.isEmpty();
+  });
+  return <primitive object={helper} />;
+}
+
+function Gizmo() {
+  const selectedId = useEditor((s) => s.selectedId);
+  const mode = useEditor((s) => s.gizmo);
+  // Re-read after the entity's group has mounted.
+  const scene = useEditor((s) => s.scene);
+  const exists = scene?.entities.some((e) => e.id === selectedId && e.enabled);
+  const object = selectedId && exists ? objects.get(selectedId) : undefined;
+  // An undo can remove the selected entity; its object leaves the graph first.
+  if (!selectedId || !object?.parent) return null;
+  return (
+    <TransformControls
+      object={object}
+      mode={mode}
+      size={0.8}
+      onObjectChange={() => {
+        const round = (n: number) => Math.round(n * 1000) / 1000;
+        updateEntity(selectedId, (entity) => {
+          entity.transform = {
+            position: object.position.toArray().map(round) as [number, number, number],
+            rotation: [object.rotation.x, object.rotation.y, object.rotation.z].map((r) => round(r / DEG)) as [number, number, number],
+            scale: object.scale.toArray().map(round) as [number, number, number],
+          };
+        }, "gizmo");
+      }}
+    />
+  );
+}
+
+function SceneContents() {
+  const scene = useEditor((s) => s.scene);
+  if (!scene) return null;
+  const [br, bg, bb] = scene.settings.background;
+  const [ar, ag, ab] = scene.settings.ambient;
+  return (
+    <>
+      <color attach="background" args={[new THREE.Color().setRGB(br, bg, bb, THREE.SRGBColorSpace)]} />
+      <ambientLight color={new THREE.Color(ar, ag, ab)} intensity={Math.PI} />
+      {scene.entities.filter((e) => e.parent === null || !scene.entities.some((p) => p.id === e.parent)).map((entity) => (
+        <EntityNode key={entity.id} entity={entity} scene={scene} />
+      ))}
+    </>
+  );
+}
+
+export function SceneView() {
+  return (
+    <div
+      className="h-full w-full"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        const guid = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+        if (guid) void applyAsset(guid);
+      }}
+    >
+      <Canvas flat camera={{ position: [7, 5.5, 10], fov: 45, near: 0.05, far: 2000 }} onPointerMissed={() => select(null)}>
+        <SceneContents />
+        <Grid infiniteGrid cellSize={1} sectionSize={5} cellColor="#3a3d44" sectionColor="#50545c" fadeDistance={60} position={[0, -0.001, 0]} />
+        <SelectionBox />
+        <Gizmo />
+        <OrbitControls makeDefault target={[0, 1, 0]} />
+        <GizmoHelper alignment="top-right" margin={[56, 56]}>
+          <GizmoViewport labelColor="#111" axisHeadScale={0.9} />
+        </GizmoHelper>
+      </Canvas>
+    </div>
+  );
+}

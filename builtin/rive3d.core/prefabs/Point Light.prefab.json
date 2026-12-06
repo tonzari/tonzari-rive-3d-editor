@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "entities": [
+    { "id": "root", "name": "Point Light", "transform": { "position": [0, 3, 0] },
+      "components": [{ "type": "rive3d.core/Light", "props": { "type": "point", "range": 12 } }] }
+  ]
+}

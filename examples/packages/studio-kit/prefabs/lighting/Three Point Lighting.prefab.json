@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "description": "Key, fill and rim lights aimed at the origin.",
+  "entities": [
+    { "id": "rig", "name": "Three Point Lighting" },
+    { "id": "key", "name": "Key Light", "parent": "rig", "transform": { "position": [4, 5, 4], "rotation": [-40, 45, 0] },
+      "components": [{ "type": "rive3d.core/Light", "props": { "type": "directional", "color": [1, 0.96, 0.9], "intensity": 1.1 } }] },
+    { "id": "fill", "name": "Fill Light", "parent": "rig", "transform": { "position": [-5, 2.5, 3], "rotation": [-20, -60, 0] },
+      "components": [{ "type": "rive3d.core/Light", "props": { "type": "directional", "color": [0.75, 0.85, 1], "intensity": 0.4 } }] },
+    { "id": "rim", "name": "Rim Light", "parent": "rig", "transform": { "position": [0, 4, -5], "rotation": [-35, 180, 0] },
+      "components": [{ "type": "rive3d.core/Light", "props": { "type": "directional", "color": [1, 1, 1], "intensity": 0.7 } }] }
+  ]
+}

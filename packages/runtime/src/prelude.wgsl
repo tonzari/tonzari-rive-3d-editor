@@ -1,0 +1,100 @@
+// rive3d shader prelude. The compiler puts this in front of every surface
+// shader. A surface shader supplies one function:
+//
+//     fn shade(s: Surface) -> vec3<f32>
+//
+// returning a linear colour. `lighting(s)` gives the scene's lights on the
+// surface, and `frame` and `object` hold the uniforms below.
+
+struct Frame {
+    viewProj: mat4x4<f32>,
+    cameraPos: vec4<f32>,
+    ambient: vec4<f32>,
+    // x: light count, y: time in seconds
+    info: vec4<f32>,
+    // xyz: direction to the light (directional) or position (point), w: 0 or 1
+    lightVec: array<vec4<f32>, 4>,
+    // rgb: colour times intensity, w: range of a point light
+    lightColor: array<vec4<f32>, 4>,
+};
+
+struct Object {
+    model: mat4x4<f32>,
+    color: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<uniform> object: Object;
+
+struct Surface {
+    worldPos: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    // Base colour, linear.
+    color: vec3<f32>,
+    viewDir: vec3<f32>,
+    time: f32,
+};
+
+struct VOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) worldPos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+fn toLinear(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn toSrgb(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+}
+
+// Diffuse light arriving at the surface: ambient plus every scene light.
+fn lighting(s: Surface) -> vec3<f32> {
+    var total = frame.ambient.rgb;
+    let count = i32(frame.info.x);
+    for (var i = 0; i < count; i++) {
+        let v = frame.lightVec[i];
+        let c = frame.lightColor[i];
+        if (v.w < 0.5) {
+            total += c.rgb * max(dot(s.normal, normalize(v.xyz)), 0.0);
+        } else {
+            let toLight = v.xyz - s.worldPos;
+            let dist = length(toLight);
+            let falloff = clamp(1.0 - dist / max(c.w, 0.0001), 0.0, 1.0);
+            total += c.rgb * max(dot(s.normal, toLight / max(dist, 0.0001)), 0.0) * falloff * falloff;
+        }
+    }
+    return total;
+}
+
+@vertex fn vs(
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+) -> VOut {
+    var out: VOut;
+    let world = object.model * vec4<f32>(position, 1.0);
+    out.position = frame.viewProj * world;
+    out.worldPos = world.xyz;
+    // The cofactor matrix keeps normals right under non-uniform scale.
+    let a = object.model[0].xyz;
+    let b = object.model[1].xyz;
+    let c = object.model[2].xyz;
+    out.normal = cross(b, c) * normal.x + cross(c, a) * normal.y + cross(a, b) * normal.z;
+    out.uv = uv;
+    return out;
+}
+
+@fragment fn fs(in: VOut) -> @location(0) vec4<f32> {
+    var s: Surface;
+    s.worldPos = in.worldPos;
+    s.normal = normalize(in.normal);
+    s.uv = in.uv;
+    s.color = toLinear(object.color.rgb);
+    s.viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
+    s.time = frame.info.y;
+    return vec4<f32>(toSrgb(shade(s)), 1.0);
+}

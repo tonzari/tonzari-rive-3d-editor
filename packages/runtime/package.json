@@ -1,0 +1,5 @@
+{
+  "name": "@rive3d/runtime",
+  "private": true,
+  "description": "The AnimaScript and WGSL sources the compiler copies into every built Rive project."
+}

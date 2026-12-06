@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "entities": [
+    { "id": "root", "name": "Directional Light", "transform": { "position": [3, 5, 3], "rotation": [-50, 35, 0] },
+      "components": [{ "type": "rive3d.core/Light", "props": { "type": "directional" } }] }
+  ]
+}

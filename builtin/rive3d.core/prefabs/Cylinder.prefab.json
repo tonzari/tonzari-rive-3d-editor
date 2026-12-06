@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "entities": [
+    {
+      "id": "root",
+      "name": "Cylinder",
+      "components": [
+        { "type": "rive3d.core/MeshRenderer", "props": { "mesh": "rive3d.core:models/Cylinder.glb", "material": "rive3d.core:materials/Default.material.json" } }
+      ]
+    }
+  ]
+}

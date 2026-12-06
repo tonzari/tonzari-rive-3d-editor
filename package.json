@@ -1,0 +1,13 @@
+{
+  "name": "rive-3d-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @rive3d/server --filter @rive3d/editor dev",
+    "server": "pnpm --filter @rive3d/server dev",
+    "editor": "pnpm --filter @rive3d/editor dev",
+    "compile": "node packages/compiler/src/cli.ts",
+    "make-primitives": "node scripts/make-primitives.ts",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

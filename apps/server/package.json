@@ -1,0 +1,16 @@
+{
+  "name": "@rive3d/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=../../packages src/index.ts",
+    "start": "node src/index.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@rive3d/compiler": "workspace:*",
+    "@rive3d/core": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": { "typescript": "^5.8.0", "@types/node": "^24.0.0", "@types/ws": "^8.5.13" }
+}
