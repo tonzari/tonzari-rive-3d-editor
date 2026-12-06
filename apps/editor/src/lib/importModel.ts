@@ -7,6 +7,8 @@ import { api } from "./api";
 import type { ProjectPayload } from "./api";
 
 export const MODEL_EXTENSIONS = [".fbx", ".glb"];
+export const TEXTURE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"];
+export const IMPORT_EXTENSIONS = [...MODEL_EXTENSIONS, ...TEXTURE_EXTENSIONS];
 
 export async function importModel(file: File): Promise<{ guid: string; project: ProjectPayload; note?: string }> {
   const dot = file.name.lastIndexOf(".");
@@ -15,10 +17,15 @@ export async function importModel(file: File): Promise<{ guid: string; project: 
   const path = `models/${base}.glb`;
   const bytes = await file.arrayBuffer();
 
+  // An image is stored as it is: Rive decodes it at run time.
+  if (TEXTURE_EXTENSIONS.includes(extension)) {
+    return api.createAsset(`textures/${base}${extension}`, bytes, { format: extension.slice(1), fileName: file.name }, true);
+  }
+
   if (extension === ".glb") {
     return api.createAsset(path, bytes, { format: "glb", fileName: file.name }, true);
   }
-  if (extension !== ".fbx") throw new Error(`${file.name}: only .fbx and .glb models can be imported`);
+  if (extension !== ".fbx") throw new Error(`${file.name}: only .fbx and .glb models and .png, .jpg and .webp images can be imported`);
 
   const group = new FBXLoader().parse(bytes, "");
   let meshes = 0;

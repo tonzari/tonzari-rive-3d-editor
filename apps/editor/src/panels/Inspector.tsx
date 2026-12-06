@@ -1,10 +1,12 @@
 // Properties of the selected entity, built from each component's definition.
-// With nothing selected it shows the scene's own settings.
+// With nothing selected it shows the scene's own settings. On an entity that
+// comes from a prefab, a value changed here is an override: its label turns
+// bold and gets a button that gives it back to the prefab.
 import {
-  CAMERA, type ComponentInstance, type Entity, type FieldDef, MESH_RENDERER, type MaterialDoc, type Vec3,
-  fovFromLens, resolvedProps,
+  CAMERA, type ComponentInstance, type Entity, type EntityOrigin, type FieldDef, MESH_RENDERER, type MaterialDoc,
+  type Vec3, fovFromLens, overrideKey, resolvedProps,
 } from "@rive3d/core";
-import { ChevronDown, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Radio, Trash2, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,8 +15,9 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
-  ASSET_DRAG_TYPE, assetsOfType, componentDef, edit, loadMaterial, resolveAsset, saveMaterial, updateEntity,
-  useEditor,
+  ASSET_DRAG_TYPE, type EntityField, addComponent, assetsOfType, componentDef, edit, loadMaterial, removeComponent,
+  resolveAsset, revertAllOverrides, revertOverride, saveMaterial, setComponentProp, setEntityField, setExposed,
+  switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
 
 const inputClass =
@@ -94,11 +97,22 @@ function SelectInput({ value, options, onChange }: {
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+/** `onRevert` marks the value as an override of a prefab's and offers to drop it. */
+function Row({ label, onRevert, children }: { label: string; onRevert?: () => void; children: React.ReactNode }) {
   return (
     <div className="flex min-h-[26px] items-center gap-2 px-2.5">
-      <span className="w-[84px] shrink-0 truncate text-muted-foreground" title={label}>{label}</span>
+      <span
+        className={cn("w-[84px] shrink-0 truncate", onRevert ? "font-semibold text-sky-300" : "text-muted-foreground")}
+        title={onRevert ? `${label}: differs from the prefab` : label}
+      >
+        {label}
+      </span>
       {children}
+      {onRevert && (
+        <Button variant="ghost" size="icon-xs" aria-label={`Revert ${label} to the prefab`} title="Revert to the prefab's value" onClick={onRevert}>
+          <Undo2 />
+        </Button>
+      )}
     </div>
   );
 }
@@ -169,7 +183,60 @@ function FieldInput({ field, value, onChange }: { field: FieldDef; value: unknow
       return <SelectInput value={String(value)} onChange={onChange} options={(field.options ?? []).map((o) => ({ value: o, label: o }))} />;
     case "asset":
       return <AssetInput field={field} value={value} onChange={onChange} />;
+    case "entity":
+      return <EntityInput value={value} onChange={onChange} />;
+    case "trigger":
+      return <span className="flex-1 text-[11px] text-muted-foreground">An action for the app to call</span>;
   }
+}
+
+/** A slot for another entity of the scene. */
+function EntityInput({ value, onChange }: { value: unknown; onChange: (value: string | null) => void }) {
+  const entities = useEditor((s) => s.view?.entities ?? []);
+  const known = entities.some((e) => e.id === value);
+  return (
+    <SelectInput
+      value={known ? String(value) : ""}
+      onChange={(id) => onChange(id || null)}
+      options={[{ value: "", label: value && !known ? "Missing!" : "None" }, ...entities.map((e) => ({ value: e.id, label: e.name }))]}
+    />
+  );
+}
+
+/** The kinds of field an app can drive through the riv's view model. */
+const EXPOSABLE = new Set<FieldDef["type"]>(["number", "boolean", "color", "select", "trigger"]);
+
+const propertyName = (entity: string, field: string) => {
+  const words = `${entity} ${field}`.replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+  const name = words.map((w, i) => (i === 0 ? w[0].toLowerCase() : w[0].toUpperCase()) + w.slice(1)).join("");
+  return /^[A-Za-z_]/.test(name) ? name : `p${name}`;
+};
+
+/** The name of the view model property behind an exposed field. */
+function ExposedName({ name, onChange }: { name: string; onChange?: (name: string) => void }) {
+  const valid = /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name !== "scene";
+  return (
+    <div className="flex min-h-[24px] items-center gap-2 pr-2.5 pl-[102px]">
+      <Radio className="size-3 shrink-0 text-emerald-400" />
+      {onChange ? (
+        <input
+          className={cn(inputClass, "font-mono", !valid && "border-destructive")}
+          defaultValue={name}
+          key={name}
+          aria-label="Property name"
+          title={valid ? "The app sets this property of the riv's view model to drive the field" : "Letters, digits and _ only, not starting with a digit, and not \"scene\""}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+          onBlur={(event) => {
+            const next = event.target.value.trim();
+            if (next && next !== name) onChange(next);
+          }}
+        />
+      ) : <span className="font-mono text-[11px] text-muted-foreground select-text" title="Exposed by the prefab">{name}</span>}
+    </div>
+  );
 }
 
 /** Edits the material asset in place when it belongs to the project. */
@@ -182,6 +249,7 @@ function MaterialEditor({ materialRef }: { materialRef: unknown }) {
   if (!asset || !doc) return null;
   const editable = asset.package === "project";
   const shader = resolveAsset(doc.shader);
+  const texture = resolveAsset(doc.texture);
   const update = (patch: Partial<MaterialDoc>) => void saveMaterial(asset.guid, { ...doc, ...patch });
   return (
     <div className="mx-2.5 mt-1 rounded-sm border bg-background/40 py-1">
@@ -200,31 +268,66 @@ function MaterialEditor({ materialRef }: { materialRef: unknown }) {
           />
         ) : <span>{shader?.name ?? "Standard"}</span>}
       </Row>
+      <Row label="Texture">
+        {editable ? (
+          <SelectInput
+            value={texture?.guid ?? ""}
+            onChange={(guid) => update({ texture: guid || null })}
+            options={[{ value: "", label: "Model's own" }, ...assetsOfType("texture").map((a) => ({ value: a.guid, label: a.name }))]}
+          />
+        ) : <span>{texture?.name ?? "Model's own"}</span>}
+      </Row>
       {shader && <div className="px-2.5 pt-0.5 text-[11px] text-muted-foreground">Custom shaders show exactly only in Riv Render.</div>}
     </div>
   );
 }
 
-function ComponentSection({ entity, component, index }: { entity: Entity; component: ComponentInstance; index: number }) {
+function ComponentSection({ entity, component, origin }: { entity: Entity; component: ComponentInstance; origin?: EntityOrigin }) {
   const def = componentDef(component.type);
   const props = resolvedProps(def, component);
-  const setProp = (key: string, value: unknown) =>
-    updateEntity(entity.id, (e) => { e.components[index].props[key] = value; }, `${component.type}.${key}`);
+  // The document's own to remove and expose, rather than brought by a prefab.
+  const own = !origin?.inherited.includes(component.type);
   return (
     <Section
       title={def?.displayName ?? component.type}
-      action={
-        <Button variant="ghost" size="icon-xs" aria-label="Remove component" onClick={() => updateEntity(entity.id, (e) => { e.components.splice(index, 1); })}>
+      action={own ? (
+        <Button variant="ghost" size="icon-xs" aria-label="Remove component" onClick={() => removeComponent(entity.id, component.type)}>
           <Trash2 />
         </Button>
-      }
+      ) : <span className="pr-1 text-[10px] font-normal text-sky-300/80">prefab</span>}
     >
       {!def && <div className="px-2.5 text-destructive">Unknown component. Is its package still in the project?</div>}
-      {def?.fields.map((field) => (
-        <Row key={field.key} label={field.label ?? field.key}>
-          <FieldInput field={field} value={props[field.key]} onChange={(value) => setProp(field.key, value)} />
-        </Row>
-      ))}
+      {def?.fields.map((field) => {
+        const label = field.label ?? field.key;
+        const overridden = origin?.overridden.has(overrideKey(component.type, field.key));
+        const exposed = component.exposed?.[field.key];
+        return (
+          <div key={field.key}>
+            <Row label={label} onRevert={overridden ? () => revertOverride(entity.id, component.type, field.key) : undefined}>
+              <FieldInput field={field} value={props[field.key]} onChange={(value) => setComponentProp(entity.id, component.type, field.key, value)} />
+              {own && EXPOSABLE.has(field.type) && (
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={`Expose ${label} to the app`}
+                  aria-pressed={exposed !== undefined}
+                  title={exposed !== undefined ? "Stop exposing this field" : "Expose to the app around the riv, as a view model property"}
+                  className={cn(exposed !== undefined && "text-emerald-400")}
+                  onClick={() => setExposed(entity.id, component.type, field.key, exposed !== undefined ? null : propertyName(entity.name, field.key))}
+                >
+                  <Radio />
+                </Button>
+              )}
+            </Row>
+            {exposed !== undefined && (
+              <ExposedName name={exposed} onChange={own ? (name) => setExposed(entity.id, component.type, field.key, name) : undefined} />
+            )}
+          </div>
+        );
+      })}
+      {def && def.events.length > 0 && (
+        <Row label="Events"><span className="font-mono text-[11px] text-muted-foreground select-text">{def.events.join(", ")}</span></Row>
+      )}
       {component.type === CAMERA && (
         <Row label="Field of view">
           <span className="tabular-nums">{fovFromLens(Number(props.focalLength), Number(props.sensorHeight)).toFixed(1)}° vertical</span>
@@ -247,12 +350,34 @@ function AddComponent({ entity }: { entity: Entity }) {
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-56">
           {available.map(([type, def]) => (
-            <DropdownMenuItem key={type} onClick={() => updateEntity(entity.id, (e) => { e.components.push({ type, props: {} }); })}>
+            <DropdownMenuItem key={type} onClick={() => addComponent(entity.id, type)}>
               {def.displayName ?? def.name}
             </DropdownMenuItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+    </div>
+  );
+}
+
+/** Says which prefab an entity follows, and offers what can be done about it. */
+function PrefabStrip({ origin }: { origin: EntityOrigin }) {
+  const instance = useEditor((s) => s.scene?.entities.find((e) => e.id === origin.instance));
+  const asset = resolveAsset(instance?.prefab?.asset);
+  const count = instance?.prefab?.overrides.length ?? 0;
+  if (!instance) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 border-b bg-sky-400/10 px-2.5 py-1.5">
+      <span className="w-full text-sky-300" title={asset ? `${asset.package}/${asset.path}` : undefined}>
+        {origin.rel === "" ? "Instance of the prefab " : `Part of ${instance.name}, an instance of the prefab `}{asset?.name ?? "that is missing"}
+      </span>
+      {asset?.package === "project" && <Button variant="secondary" size="xs" onClick={() => void switchTo(asset.guid)}>Edit prefab</Button>}
+      <Button variant="ghost" size="xs" onClick={() => unpackPrefab(origin.instance)} title="Make these plain entities of the scene, which no longer follow the prefab">Unpack</Button>
+      {count > 0 && (
+        <Button variant="ghost" size="xs" onClick={() => revertAllOverrides(origin.instance)} title="Drop every override of this instance">
+          Revert {count} {count === 1 ? "override" : "overrides"}
+        </Button>
+      )}
     </div>
   );
 }
@@ -274,14 +399,17 @@ function SceneSettings() {
 }
 
 export function Inspector() {
-  const entity = useEditor((s) => s.scene?.entities.find((e) => e.id === s.selectedId));
+  const entity = useEditor((s) => s.view?.entities.find((e) => e.id === s.selectedId));
+  const origin = useEditor((s) => (s.selectedId ? s.origins.get(s.selectedId) : undefined));
   if (!entity) return <div className="h-full overflow-auto"><SceneSettings /></div>;
-  const setTransform = (key: "position" | "rotation" | "scale") => (value: Vec3) =>
-    updateEntity(entity.id, (e) => { e.transform[key] = value; }, key);
+  // Below the instance itself, an entity's own fields are the prefab's unless overridden.
+  const prefabChild = origin !== undefined && origin.rel !== "";
+  const revert = (field: EntityField) => (origin?.overridden.has(field) ? () => revertOverride(entity.id, undefined, field) : undefined);
+  const setTransform = (key: "position" | "rotation" | "scale") => (value: Vec3) => setEntityField(entity.id, key, value, key);
   return (
     <div className="h-full overflow-auto" key={entity.id}>
       <div className="flex items-center gap-2 border-b p-2.5">
-        <Switch size="sm" checked={entity.enabled} aria-label="Enabled" onCheckedChange={(checked) => updateEntity(entity.id, (e) => { e.enabled = checked; })} />
+        <Switch size="sm" checked={entity.enabled} aria-label="Enabled" onCheckedChange={(checked) => setEntityField(entity.id, "enabled", checked)} />
         <input
           className={cn(inputClass, "h-6 font-medium")}
           defaultValue={entity.name}
@@ -293,19 +421,54 @@ export function Inspector() {
           }}
           onBlur={(event) => {
             const name = event.target.value.trim();
-            if (name && name !== entity.name) updateEntity(entity.id, (e) => { e.name = name; });
+            if (name && name !== entity.name) setEntityField(entity.id, "name", name);
           }}
         />
+        {(revert("name") || revert("enabled")) && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Revert name and enabled to the prefab"
+            title="Revert the name and the switch to the prefab's"
+            onClick={() => {
+              revert("name")?.();
+              revert("enabled")?.();
+            }}
+          >
+            <Undo2 />
+          </Button>
+        )}
+      </div>
+      {origin && <PrefabStrip origin={origin} />}
+      <div className="border-b py-1">
+        <Row label="Tags" onRevert={revert("tags")}>
+          <input
+            className={inputClass}
+            defaultValue={entity.tags.join(", ")}
+            key={entity.tags.join(",")}
+            aria-label="Tags"
+            placeholder="None. Separate with commas"
+            title="Scripts find entities by tag: scene.findWithTag(&quot;enemy&quot;)"
+            onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            onBlur={(event) => {
+              const tags = [...new Set(event.target.value.split(",").map((t) => t.trim()).filter(Boolean))];
+              if (tags.join(",") !== entity.tags.join(",")) setEntityField(entity.id, "tags", tags);
+            }}
+          />
+        </Row>
       </div>
       <Section title="Transform">
-        <Row label="Position"><Vec3Input value={entity.transform.position} onChange={setTransform("position")} /></Row>
-        <Row label="Rotation"><Vec3Input value={entity.transform.rotation} step={5} onChange={setTransform("rotation")} /></Row>
-        <Row label="Scale"><Vec3Input value={entity.transform.scale} onChange={setTransform("scale")} /></Row>
+        <Row label="Position" onRevert={revert("position")}><Vec3Input value={entity.transform.position} onChange={setTransform("position")} /></Row>
+        <Row label="Rotation" onRevert={revert("rotation")}><Vec3Input value={entity.transform.rotation} step={5} onChange={setTransform("rotation")} /></Row>
+        <Row label="Scale" onRevert={revert("scale")}><Vec3Input value={entity.transform.scale} onChange={setTransform("scale")} /></Row>
       </Section>
-      {entity.components.map((component, index) => (
-        <ComponentSection key={`${component.type}:${index}`} entity={entity} component={component} index={index} />
+      {entity.components.map((component) => (
+        <ComponentSection key={component.type} entity={entity} component={component} origin={origin} />
       ))}
-      <AddComponent entity={entity} />
+      {!prefabChild && <AddComponent entity={entity} />}
     </div>
   );
 }

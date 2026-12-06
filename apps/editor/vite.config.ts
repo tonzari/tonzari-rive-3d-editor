@@ -3,7 +3,8 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-const server = "http://127.0.0.1:5174";
+// RIVE3D_SERVER points the editor at a server other than the usual one.
+const server = process.env.RIVE3D_SERVER ?? "http://127.0.0.1:5174";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

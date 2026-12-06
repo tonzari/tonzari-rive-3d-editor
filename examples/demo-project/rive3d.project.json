@@ -1,7 +1,10 @@
 {
   "name": "Demo Project",
   "version": "0.1.0",
-  "mainScene": "project:scenes/Main.scene.json",
+  "scenes": [
+    "6f1d2c0a-3b7e-4d51-9a48-0c2e5b7f1a01",
+    "6f1d2c0a-3b7e-4d51-9a48-0c2e5b7f1a02"
+  ],
   "packages": {
     "example.studio-kit": "file:../packages/studio-kit"
   },

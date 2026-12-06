@@ -25,17 +25,28 @@ export const PackageManifest = z.object({
 export type PackageManifest = z.infer<typeof PackageManifest>;
 
 /** rive3d.project.json: the project and the packages it uses. */
-export const ProjectManifest = z.object({
+export const ProjectManifest = z.preprocess(
+  // Before there was a list, a project named one main scene.
+  (raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+    const { mainScene, ...rest } = raw as Record<string, unknown>;
+    return rest.scenes === undefined && typeof mainScene === "string" ? { ...rest, scenes: [mainScene] } : rest;
+  },
+  z.object({
   name: z.string(),
   version: z.string().default("0.1.0"),
-  /** Guid of the scene that opens first and that a build ships. */
-  mainScene: z.string().nullable().default(null),
+  /**
+   * The scenes a build of the project ships, as asset references, in order.
+   * The first is the one the riv starts in and the editor opens.
+   */
+  scenes: z.array(z.string()).default([]),
   /** Package name to source. A source is `file:<path relative to the project>`. */
   packages: z.record(z.string()).default({}),
   render: z
     .object({ width: z.number().int().positive(), height: z.number().int().positive() })
     .default({ width: 960, height: 540 }),
-});
+  }),
+);
 export type ProjectManifest = z.infer<typeof ProjectManifest>;
 
 export const AssetType = z.enum(["scene", "model", "material", "shader", "prefab", "component", "texture"]);
@@ -82,7 +93,12 @@ export function assetDisplayName(fileName: string): string {
 export const FieldDef = z.object({
   key: z.string(),
   label: z.string().optional(),
-  type: z.enum(["number", "boolean", "color", "select", "asset"]),
+  /**
+   * `entity` holds the id of another entity of the scene, which the script
+   * gets as an `Entity?` field. `trigger` holds nothing: it names a method
+   * of the script that takes no arguments, for the host to call once exposed.
+   */
+  type: z.enum(["number", "boolean", "color", "select", "asset", "entity", "trigger"]),
   default: z.unknown(),
   min: z.number().optional(),
   max: z.number().optional(),
@@ -108,11 +124,17 @@ export const ComponentDef = z.object({
   /**
    * An AnimaScript file beside this one that gives the component behaviour
    * in the riv. It exports a class named like the component, extending
-   * `Behaviour` from "rive3d", with a field per number, boolean, select
-   * (string) or color (`Vector`) field below.
+   * `Behaviour` from "rive3d", with a field per number (`f32`), boolean,
+   * select (`string`), color (`Vector`), entity (`Entity?`) or scene asset
+   * (`string`, its name) field below, and a method per trigger.
    */
   script: z.string().optional(),
   fields: z.array(FieldDef).default([]),
+  /**
+   * Names the script may pass to `emit`. Each becomes a trigger property of
+   * the riv's view model, which the host listens to.
+   */
+  events: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/)).default([]),
 });
 export type ComponentDef = z.infer<typeof ComponentDef>;
 
@@ -127,6 +149,11 @@ export const LIGHT = componentId(CORE_PACKAGE, "Light");
 export const ComponentInstance = z.object({
   type: z.string(),
   props: z.record(z.unknown()).default({}),
+  /**
+   * Field key to the name of a property of the riv's view model. The host
+   * app drives an exposed field by setting that property.
+   */
+  exposed: z.record(z.string()).optional(),
 });
 export type ComponentInstance = z.infer<typeof ComponentInstance>;
 
@@ -138,13 +165,40 @@ export const Transform = z.object({
 });
 export type Transform = z.infer<typeof Transform>;
 
+/** The fields of an entity itself that an instance of a prefab can override. */
+export const ENTITY_OVERRIDE_KEYS = ["name", "enabled", "tags", "position", "rotation", "scale"] as const;
+
+/** One value an instance of a prefab sets differently from the prefab. */
+export const PrefabOverride = z.object({
+  /**
+   * Which entity of the prefab, by its id there, "" being the root. One
+   * inside a prefab nested in it goes by `<id of the nested instance>/<id>`.
+   */
+  entity: z.string().default(""),
+  /** The component the value is a prop of. Without it, `key` is a field of the entity. */
+  component: z.string().optional(),
+  /** A prop key, or one of `ENTITY_OVERRIDE_KEYS`. */
+  key: z.string(),
+  value: z.unknown(),
+});
+export type PrefabOverride = z.infer<typeof PrefabOverride>;
+
 export const Entity = z.object({
   id: z.string(),
   name: z.string(),
   parent: z.string().nullable().default(null),
   enabled: z.boolean().default(true),
+  tags: z.array(z.string()).default([]),
   transform: Transform.default({}),
   components: z.array(ComponentInstance).default([]),
+  /**
+   * Makes the entity an instance of a prefab: it stands for the prefab's
+   * root, and the rest of the prefab hangs under it. Name, parent, enabled,
+   * tags and transform are the instance's own; `components` are ones added
+   * to it on top of the prefab's. Everything else follows the prefab file
+   * except where `overrides` says otherwise.
+   */
+  prefab: z.object({ asset: z.string(), overrides: z.array(PrefabOverride).default([]) }).optional(),
 });
 export type Entity = z.infer<typeof Entity>;
 
@@ -161,7 +215,10 @@ export const SceneDoc = z.object({
 });
 export type SceneDoc = z.infer<typeof SceneDoc>;
 
-/** `*.prefab.json`: entities to drop into a scene. Parents are within the prefab. */
+/**
+ * `*.prefab.json`: entities to use in a scene. The first is the root, and
+ * any other without a parent in the prefab hangs under it.
+ */
 export const PrefabDoc = z.object({
   version: z.literal(1).default(1),
   description: z.string().optional(),
@@ -175,6 +232,8 @@ export const MaterialDoc = z.object({
   /** Guid of a `.wgsl` surface shader, or null for the standard one. */
   shader: z.string().nullable().default(null),
   color: Vec3.default([1, 1, 1]),
+  /** Guid of a base colour texture, multiplied by `color`. Replaces the model's own. */
+  texture: z.string().nullable().default(null),
 });
 export type MaterialDoc = z.infer<typeof MaterialDoc>;
 
@@ -196,12 +255,166 @@ export function fovFromLens(focalLength: number, sensorHeight: number): number {
   return (2 * Math.atan(sensorHeight / (2 * Math.max(focalLength, 0.001))) * 180) / Math.PI;
 }
 
-/** Copies a prefab's entities with fresh ids, ready to append to a scene. */
-export function instantiatePrefab(prefab: PrefabDoc, newId: () => string, parent: string | null = null): Entity[] {
-  const ids = new Map(prefab.entities.map((e) => [e.id, newId()]));
-  return prefab.entities.map((e) => ({
-    ...structuredClone(e),
-    id: ids.get(e.id)!,
-    parent: e.parent && ids.has(e.parent) ? ids.get(e.parent)! : parent,
-  }));
+/** An entity that is an instance of a prefab, with nothing overridden. */
+export function prefabInstance(asset: string, prefab: PrefabDoc, id: string, parent: string | null = null): Entity {
+  const root = prefab.entities[0];
+  return {
+    id, name: root.name, parent, enabled: root.enabled, tags: [...root.tags],
+    transform: structuredClone(root.transform), components: [], prefab: { asset, overrides: [] },
+  };
+}
+
+/**
+ * An id as `ids` renames it. An id below a renamed one, as the entities of
+ * a prefab instance are below the instance (`<instance>/<id>`), follows it.
+ */
+export function mapEntityId(ids: ReadonlyMap<string, string>, id: string): string {
+  const whole = ids.get(id);
+  if (whole !== undefined) return whole;
+  for (let slash = id.lastIndexOf("/"); slash > 0; slash = id.lastIndexOf("/", slash - 1)) {
+    const head = ids.get(id.slice(0, slash));
+    if (head !== undefined) return head + id.slice(slash);
+  }
+  return id;
+}
+
+type ComponentLookup = (type: string) => ComponentDef | undefined;
+
+const isEntityField = (components: ComponentLookup | undefined, type: string | undefined, key: string) =>
+  type !== undefined && components?.(type)?.fields.some((f) => f.key === key && f.type === "entity") === true;
+
+/** Rewrites, in place, every entity field and parent that names a renamed entity. */
+export function remapEntityRefs(entities: Entity[], ids: ReadonlyMap<string, string>, components?: ComponentLookup): void {
+  for (const entity of entities) {
+    if (entity.parent) entity.parent = mapEntityId(ids, entity.parent);
+    for (const component of entity.components) {
+      for (const [key, value] of Object.entries(component.props)) {
+        if (typeof value === "string" && isEntityField(components, component.type, key)) component.props[key] = mapEntityId(ids, value);
+      }
+    }
+    for (const override of entity.prefab?.overrides ?? []) {
+      if (typeof override.value === "string" && isEntityField(components, override.component, override.key)) {
+        override.value = mapEntityId(ids, override.value);
+      }
+    }
+  }
+}
+
+/** Where an entity of an expanded scene came from, when it came from a prefab. */
+export interface EntityOrigin {
+  /** Id of the instance entity in the scene document. */
+  instance: string;
+  /** The entity's place in the prefab, as a `PrefabOverride` names it; "" is the root. */
+  rel: string;
+  /** The component types the prefab gave it. On the root, others were added to the instance. */
+  inherited: string[];
+  /** What the instance overrides on it; see `overrideKey`. */
+  overridden: Set<string>;
+}
+
+/** How `EntityOrigin.overridden` names a prop of a component, or a field of the entity. */
+export const overrideKey = (component: string | undefined, key: string) => (component ? `${component}:${key}` : key);
+
+export interface ExpandSources {
+  /** The prefab a reference names, with a key that is the same for every reference to it. */
+  prefab(ref: string): { key: string; doc: PrefabDoc } | undefined;
+  /** Component definitions, for telling which props hold entity ids. */
+  component?: ComponentLookup;
+}
+
+export interface ExpandedScene {
+  /** The scene with every prefab instance replaced by plain entities. */
+  scene: SceneDoc;
+  origins: Map<string, EntityOrigin>;
+  problems: string[];
+}
+
+function applyOverride(target: Entity, override: PrefabOverride): boolean {
+  const { component, key, value } = override;
+  if (component !== undefined) {
+    const instance = target.components.find((c) => c.type === component);
+    if (!instance) return false;
+    instance.props[key] = structuredClone(value);
+    return true;
+  }
+  const vec3 = Vec3.safeParse(value);
+  if (key === "name" && typeof value === "string") target.name = value;
+  else if (key === "enabled" && typeof value === "boolean") target.enabled = value;
+  else if (key === "tags" && Array.isArray(value)) target.tags = value.map(String);
+  else if ((key === "position" || key === "rotation" || key === "scale") && vec3.success) target.transform[key] = vec3.data;
+  else return false;
+  return true;
+}
+
+/**
+ * Replaces each prefab instance of a scene with the entities it stands for.
+ * The instance keeps its id as the prefab's root; an entity under it gets
+ * `<instance id>/<its id in the prefab>`, and so on down through prefabs
+ * nested in prefabs. Entities that are not instances pass through as they
+ * are, so the result must not be changed in place.
+ */
+export function expandScene(scene: SceneDoc, sources: ExpandSources): ExpandedScene {
+  const origins = new Map<string, EntityOrigin>();
+  const problems: string[] = [];
+
+  const expand = (instance: Entity, stack: string[]): Entity[] => {
+    const { prefab: link, ...plain } = instance;
+    const found = sources.prefab(link!.asset);
+    if (!found) {
+      problems.push(`${instance.name}: its prefab ${link!.asset} is not in the project`);
+      return [plain];
+    }
+    if (stack.includes(found.key) || stack.length >= 16) {
+      problems.push(`${instance.name}: its prefab contains itself`);
+      return [plain];
+    }
+    const [root] = found.doc.entities;
+    const ids = new Map(found.doc.entities.map((e) => [e.id, e === root ? instance.id : `${instance.id}/${e.id}`]));
+    const result: Entity[] = [];
+    for (const local of found.doc.entities) {
+      const copy = structuredClone(local);
+      // Ids inside a prefab are its own; outside they are the instance's.
+      remapEntityRefs([copy], ids, sources.component);
+      const entity: Entity = local === root
+        ? {
+          ...copy, id: instance.id, name: instance.name, parent: instance.parent, enabled: instance.enabled,
+          tags: instance.tags, transform: instance.transform,
+          components: [...copy.components, ...structuredClone(instance.components)],
+        }
+        : { ...copy, id: ids.get(local.id)!, parent: local.parent && local.parent !== local.id && ids.has(local.parent) ? copy.parent : instance.id };
+      if (entity.prefab) result.push(...expand(entity, [...stack, found.key]));
+      else result.push(entity);
+    }
+
+    const byId = new Map(result.map((e) => [e.id, e]));
+    if (stack.length === 0) {
+      for (const entity of result) {
+        const types = entity.components.map((c) => c.type);
+        origins.set(entity.id, {
+          instance: instance.id,
+          rel: entity.id === instance.id ? "" : entity.id.slice(instance.id.length + 1),
+          inherited: entity.id === instance.id ? types.slice(0, types.length - instance.components.length) : types,
+          overridden: new Set(),
+        });
+      }
+    }
+    for (const override of link!.overrides) {
+      const id = override.entity === "" ? instance.id : `${instance.id}/${override.entity}`;
+      const target = byId.get(id);
+      // The root's own fields are the instance's, never an override.
+      if (!target || (override.entity === "" && override.component === undefined)) continue;
+      if (applyOverride(target, override) && stack.length === 0) {
+        origins.get(id)!.overridden.add(overrideKey(override.component, override.key));
+      }
+    }
+    return result;
+  };
+
+  if (!scene.entities.some((e) => e.prefab)) return { scene, origins, problems };
+  const entities: Entity[] = [];
+  for (const entity of scene.entities) {
+    if (entity.prefab) entities.push(...expand(entity, []));
+    else entities.push(entity);
+  }
+  return { scene: { ...scene, entities }, origins, problems };
 }

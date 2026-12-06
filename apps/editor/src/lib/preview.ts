@@ -8,7 +8,7 @@ export interface Compiled {
   ms: number;
   warnings: string[];
   errors: string[];
-  stats: { draws: number; meshes: number; shaders: number; lights: number; behaviours: number } | null;
+  stats: { scenes: number; draws: number; meshes: number; shaders: number; lights: number; behaviours: number; textures: number } | null;
 }
 
 interface PreviewState {
@@ -28,6 +28,7 @@ type FrameListener = (frame: ImageBitmap) => void;
 const listeners = new Set<FrameListener>();
 let socket: WebSocket | null = null;
 let lastScene: SceneDoc | null = null;
+let lastGuid: string | null = null;
 let sendQueued = false;
 let decoding = false;
 let queuedFrame: Blob | null = null;
@@ -65,7 +66,7 @@ export function connectPreview(): void {
   ws.binaryType = "blob";
   ws.onopen = () => {
     usePreview.setState({ connected: true });
-    if (lastScene) send({ type: "scene", scene: lastScene });
+    if (lastScene) send({ type: "scene", scene: lastScene, guid: lastGuid });
   };
   ws.onclose = () => {
     usePreview.setState({ connected: false, fps: 0 });
@@ -85,14 +86,19 @@ export function connectPreview(): void {
   };
 }
 
-/** Sends the scene to be compiled and shown, at most once per animation frame. */
-export function pushScene(scene: SceneDoc): void {
+/**
+ * Sends the open document to be compiled and shown, at most once per
+ * animation frame. `guid` says which asset it is, so the server can put the
+ * project's other scenes beside it for scripts that change scene.
+ */
+export function pushScene(scene: SceneDoc, guid: string | null): void {
   lastScene = scene;
+  lastGuid = guid;
   if (sendQueued) return;
   sendQueued = true;
   requestAnimationFrame(() => {
     sendQueued = false;
-    if (lastScene) send({ type: "scene", scene: lastScene });
+    if (lastScene) send({ type: "scene", scene: lastScene, guid: lastGuid });
   });
 }
 

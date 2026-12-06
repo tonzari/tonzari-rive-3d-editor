@@ -1,5 +1,6 @@
 // The project's packages on the left, the assets of the chosen one on the
-// right. Double-click or drag an asset to use it in the scene.
+// right. Double-click or drag an asset to use it in the scene; right-click
+// one of the project's own to rename, copy or delete it.
 import type { AssetRecord, AssetType } from "@rive3d/core";
 import {
   Box, Clapperboard, Code2, FolderOpen, Image as ImageIcon, Package, PackagePlus, Palette, Puzzle, Shapes,
@@ -8,13 +9,19 @@ import {
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
+  ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { api } from "@/lib/api";
-import { MODEL_EXTENSIONS, importModel } from "@/lib/importModel";
+import { api, assetUrl } from "@/lib/api";
+import { IMPORT_EXTENSIONS, importModel } from "@/lib/importModel";
 import { cn } from "@/lib/utils";
-import { ASSET_DRAG_TYPE, applyAsset, logMessage, setProject, useEditor } from "@/store/editor";
+import {
+  ASSET_DRAG_TYPE, applyAsset, buildList, deleteAsset, duplicateAsset, logMessage, renameAsset, setBuildList,
+  setProject, switchTo, useEditor,
+} from "@/store/editor";
 
 const TYPE_ICONS: Record<AssetType, typeof Box> = {
   scene: Clapperboard, model: Box, material: Palette, shader: Code2, prefab: Shapes, component: Puzzle, texture: ImageIcon,
@@ -24,32 +31,81 @@ const TYPE_HINTS: Record<AssetType, string> = {
   model: "Double-click to add to the scene",
   material: "Double-click to apply to the selected entity",
   shader: "Pick it as a material's shader in the inspector",
-  prefab: "Double-click to add to the scene",
+  prefab: "Double-click to add an instance to the scene",
   component: "Add it to an entity from the inspector",
-  texture: "Textures are not used by the runtime yet",
+  texture: "Pick it as a material's texture in the inspector",
 };
 
 function AssetTile({ asset }: { asset: AssetRecord }) {
   const Icon = TYPE_ICONS[asset.type];
   const current = useEditor((s) => s.sceneGuid === asset.guid);
-  return (
+  const dirty = useEditor((s) => s.dirty);
+  // Its place among the scenes a build ships, from 1, or 0.
+  const order = useEditor((s) => (asset.type === "scene" && s.project ? buildList().indexOf(asset.guid) + 1 : 0));
+  const editable = asset.package === "project" && asset.type !== "component";
+  const tile = (
     <button
       type="button"
       draggable
       onDragStart={(event) => event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.guid)}
       onDoubleClick={() => void applyAsset(asset.guid)}
-      title={`${asset.path}\n${TYPE_HINTS[asset.type]}${asset.source ? `\nImported from ${asset.source.fileName}` : ""}`}
+      title={`${asset.path}\n${TYPE_HINTS[asset.type]}${order ? `\nScene ${order} of the build${order === 1 ? ", where it starts" : ""}` : ""}${asset.source ? `\nImported from ${asset.source.fileName}` : ""}`}
       className={cn(
         "flex w-[84px] flex-col items-center gap-1 rounded-md p-1.5 text-center hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none",
         current && "bg-accent",
       )}
     >
-      <div className="grid size-11 place-items-center rounded-md bg-background/70">
-        <Icon className="size-5 text-muted-foreground" strokeWidth={1.5} />
+      <div className="relative grid size-11 place-items-center rounded-md bg-background/70">
+        {asset.type === "texture"
+          ? <img src={assetUrl(asset.guid)} alt="" loading="lazy" draggable={false} className="size-full rounded-md object-cover" />
+          : <Icon className="size-5 text-muted-foreground" strokeWidth={1.5} />}
+        {order > 0 && (
+          <span className="absolute -top-1 -right-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-primary px-0.5 text-[9px] font-semibold text-primary-foreground tabular-nums">
+            {order}
+          </span>
+        )}
       </div>
       <span className="line-clamp-2 w-full text-[11px] leading-tight break-words">{asset.name}</span>
       <span className="text-[10px] text-muted-foreground">{asset.type}</span>
     </button>
+  );
+  if (!editable && asset.type !== "scene") return tile;
+
+  const list = buildList();
+  const rename = () => {
+    if (current && dirty) return logMessage("info", `Save ${asset.name} before renaming it`);
+    const name = window.prompt(`New name for ${asset.name}`, asset.name);
+    if (name?.trim() && name.trim() !== asset.name) void renameAsset(asset.guid, name.trim());
+  };
+  const remove = () => {
+    const warning = asset.type === "scene" || asset.type === "prefab" ? "" : " Whatever uses it will be left without it.";
+    if (window.confirm(`Delete ${asset.name}? Its file is removed from the project folder.${warning}`)) void deleteAsset(asset.guid);
+  };
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger render={tile} />
+      <ContextMenuContent>
+        {asset.type === "scene" && <ContextMenuItem onClick={() => void switchTo(asset.guid)}>Open</ContextMenuItem>}
+        {asset.type === "prefab" && editable && <ContextMenuItem onClick={() => void switchTo(asset.guid)}>Edit prefab</ContextMenuItem>}
+        {asset.type === "scene" && (order === 0
+          ? <ContextMenuItem onClick={() => void setBuildList([...list, asset.guid])}>Add to the build</ContextMenuItem>
+          : (
+            <>
+              {order > 1 && <ContextMenuItem onClick={() => void setBuildList([asset.guid, ...list.filter((g) => g !== asset.guid)])}>Make it the starting scene</ContextMenuItem>}
+              <ContextMenuItem onClick={() => void setBuildList(list.filter((g) => g !== asset.guid))}>Remove from the build</ContextMenuItem>
+            </>
+          ))}
+        {editable && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={rename}>Rename…</ContextMenuItem>
+            <ContextMenuItem onClick={() => void duplicateAsset(asset.guid)}>Duplicate</ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem variant="destructive" onClick={remove}>Delete</ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 
@@ -211,14 +267,14 @@ export function ProjectPanel() {
               <Button variant="ghost" size="xs" onClick={() => void create("scene")}>New scene</Button>
               <Button variant="ghost" size="xs" onClick={() => void create("material")}>New material</Button>
               <Button variant="secondary" size="xs" disabled={busy} onClick={() => fileInput.current?.click()}>
-                <Upload /> {busy ? "Importing…" : "Import model"}
+                <Upload /> {busy ? "Importing…" : "Import"}
               </Button>
               <input
                 ref={fileInput}
                 type="file"
                 multiple
                 hidden
-                accept={MODEL_EXTENSIONS.join(",")}
+                accept={IMPORT_EXTENSIONS.join(",")}
                 onChange={(event) => {
                   if (event.target.files) void importFiles([...event.target.files]);
                   event.target.value = "";
@@ -232,7 +288,7 @@ export function ProjectPanel() {
           {shown.map((asset) => <AssetTile key={asset.guid} asset={asset} />)}
           {shown.length === 0 && (
             <div className="p-3 text-muted-foreground">
-              {pkg.readOnly ? "Nothing of this kind in the package." : "Nothing here yet. Import an .fbx or .glb model, or drop one on this panel."}
+              {pkg.readOnly ? "Nothing of this kind in the package." : "Nothing here yet. Import an .fbx or .glb model or an image, or drop one on this panel."}
             </div>
           )}
         </div>

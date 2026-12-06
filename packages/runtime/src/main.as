@@ -1,36 +1,46 @@
-// rive3d runtime. Draws the compiled scene (the `scene` blob, JSON written by
-// @rive3d/compiler) into a GPU canvas: GLB meshes, a camera, up to four
-// lights, and one pipeline per surface shader. Component scripts from
-// packages run as behaviours on the scene's entities.
+// rive3d runtime. Draws one compiled scene at a time (a `scene<N>` blob, JSON
+// written by @rive3d/compiler) into a GPU canvas: GLB meshes, a camera, up
+// to four lights, and one pipeline per surface shader. Component scripts
+// from packages run as behaviours on the scene's entities.
 //
-// scene.json:
+// scene<N>.json:
+//   name
 //   background [r,g,b]   ambient [r,g,b]
-//   entities [{ name, parent (index or -1), t [position, rotation, scale] }]
+//   entities [{ name, parent (index or -1), t [position, rotation, scale], tags? }]
 //   camera { entity, fov (radians, vertical), near, far }
 //   lights [{ entity, type 0|1, color [r,g,b], range }]
-//   draws  [{ entity, mesh, color [r,g,b], shader }]
+//   draws  [{ entity, mesh, color [r,g,b], shader, texture }]
 //
-// `mesh` and `shader` are indices into the generated `assets` module, which
-// names every blob and shader as a literal the build can see. The generated
+// `mesh`, `shader` and `texture` are indices into the generated `assets` module, which
+// names every blob, shader and image as a literal the build can see. The generated
 // `behaviours` module creates the component scripts with their props.
+//
+// The artboard's view model is how the app around the riv reaches in: the
+// `scene` property names the current scene and changes it when set, exposed
+// fields follow their properties, and events fire trigger properties.
 import { Layout, Context } from "rive/host";
 import { Renderer } from "rive/renderer";
 import { BlendMode } from "rive/paint";
-import { ImageSampler, ImageWrap, ImageFilter } from "rive/image";
+import { Image, ImageSampler, ImageWrap, ImageFilter } from "rive/image";
 import { PointerEvent, KeyboardEvent } from "rive/events";
 import { Mat4 } from "rive/mat4";
 import {
     GPUBuffer, GPUTexture, GPUTextureDesc, GPUTextureView, GPUPipeline,
     GPUPipelineDesc, GPUColorTargetDesc, GPUVertexAttribute,
     GPUVertexBufferLayout, GPUDepthStencilDesc, GPUBindGroup, GPUBindGroupUBO,
-    GPUColorAttachment, GPUPassDesc, GPUCanvas,
+    GPUBindGroupTexture, GPUBindGroupSampler, GPUSampler, GPUColorAttachment,
+    GPUPassDesc, GPUCanvas,
 } from "rive/gpu";
 import {
     BufferUsage, TextureFormat, VertexFormat, CullMode, CompareFunction,
-    IndexFormat, LoadOp, StoreOp,
+    IndexFormat, LoadOp, StoreOp, Filter, WrapMode,
 } from "rive/gpu_enums";
 import { GLBLoader, GLBData, JsonValue, parseJSON } from "./glb_loader";
-import { MESH_COUNT, meshBlob, surfaceShader } from "./assets";
+import { ViewModel, PropertyString } from "rive/data";
+import {
+    SCENE_COUNT, MESH_COUNT, TEXTURE_COUNT, sceneName, sceneBlob, meshBlob, meshTexture, surfaceShader,
+    textureImage,
+} from "./assets";
 import { Behaviour, Entity, Scene } from "./engine";
 import { createBehaviours } from "./behaviours";
 
@@ -67,6 +77,8 @@ class Part {
     r: f32 = 1;
     g: f32 = 1;
     b: f32 = 1;
+    /// Index of the model's own texture for this part, or -1.
+    texture: i32 = -1;
 
     constructor(vertices: GPUBuffer, indices: GPUBuffer, indexCount: u32, local: Mat4) {
         this.vertices = vertices;
@@ -102,16 +114,17 @@ class Draw {
     b: f32 = 1;
     pipeline: GPUPipeline;
     ubo: GPUBuffer = new GPUBuffer(BufferUsage.uniform, OBJECT_BYTES);
-    group: GPUBindGroup;
+    /// Index of the texture to draw with, or -1 for none.
+    texture: i32 = -1;
+    /// Made on first draw, and again once the texture has decoded.
+    group: GPUBindGroup? = null;
+    /// True once `group` holds the real texture rather than the white stand-in.
+    textured: bool = false;
 
-    constructor(entity: Entity, part: Part, pipeline: GPUPipeline, frame: GPUBuffer) {
+    constructor(entity: Entity, part: Part, pipeline: GPUPipeline) {
         this.entity = entity;
         this.part = part;
         this.pipeline = pipeline;
-        this.group = new GPUBindGroup(pipeline.getBindGroupLayout(0), [
-            new GPUBindGroupUBO(0, frame),
-            new GPUBindGroupUBO(1, this.ubo),
-        ]);
     }
 }
 
@@ -131,7 +144,21 @@ export class Main extends Layout {
     scene: Scene = new Scene();
     behaviours: Array<Behaviour> = [];
     objectData: ArrayBuffer = new ArrayBuffer(OBJECT_BYTES);
+    images: Array<Image?> = [];
+    textureViews: Array<GPUTextureView?> = [];
+    whiteView: GPUTextureView? = null;
+    // Mip 0 only: an image asset's lower mips read as black here, which
+    // darkens any surface seen at an angle.
+    textureSampler: GPUSampler = new GPUSampler(
+        Filter.linear, Filter.linear, Filter.nearest, WrapMode.repeat, WrapMode.repeat,
+        <CompareFunction>0xFFFFFFFF, 1, 0, 0);
     started: bool = false;
+    /// Each mesh once a scene has needed it; null until then, or if it failed.
+    models: Array<Model?> = [];
+    modelTried: Array<bool> = [];
+    sceneIndex: i32 = -1;
+    viewModel: ViewModel? = null;
+    sceneProperty: PropertyString? = null;
 
     cameraEntity: Entity? = null;
     fov: f32 = 0.9;
@@ -150,9 +177,70 @@ export class Main extends Layout {
         this.canvas = canvas;
         this.makeDepth();
 
-        let blob = context.blob("scene");
+        let whitePixel = new ArrayBuffer(4);
+        store<u32>(changetype<usize>(whitePixel), 0xFFFFFFFF);
+        let white = Image.fromPixels(1, 1, whitePixel);
+        if (white != null) {
+            this.whiteView = white.view();
+        }
+        for (let i = 0; i < TEXTURE_COUNT; i++) {
+            this.images.push(textureImage(context, i));
+            this.textureViews.push(null);
+        }
+        for (let i = 0; i < MESH_COUNT; i++) {
+            this.models.push(null);
+            this.modelTried.push(false);
+        }
+
+        // The host may have named a scene before the riv started.
+        let first = 0;
+        let vm = context.viewModel();
+        this.viewModel = vm;
+        if (vm != null) {
+            let property = vm.getString("scene");
+            if (property != null) {
+                let asked = this.indexOfScene(property.value);
+                if (asked >= 0) {
+                    first = asked;
+                }
+                this.sceneProperty = property;
+                property.addListenerWith(this, Main.sceneAsked);
+            }
+        }
+        return this.openScene(first);
+    }
+
+    private indexOfScene(name: string): i32 {
+        for (let i = 0; i < SCENE_COUNT; i++) {
+            if (sceneName(i) == name) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /// The host set the `scene` property.
+    static sceneAsked(self: Main): void {
+        let property = self.sceneProperty;
+        if (property != null && property.value != self.scene.name) {
+            self.scene.load(property.value);
+            let context = self.context;
+            if (context != null) {
+                context.markNeedsUpdate();
+            }
+        }
+    }
+
+    /// Replaces the current scene with another of the riv. Meshes, textures
+    /// and pipelines already made are kept for it.
+    private openScene(index: i32): bool {
+        let context = this.context;
+        if (context == null) {
+            return false;
+        }
+        let blob = sceneBlob(context, index);
         if (blob == null) {
-            context.log("rive3d: no scene blob");
+            context.log("rive3d: no scene " + index.toString());
             return false;
         }
         let bytes = blob.toArrayBuffer();
@@ -160,12 +248,34 @@ export class Main extends Layout {
         for (let i = 0; i < bytes.byteLength; i++) {
             chars[i] = <i32>load<u8>(changetype<usize>(bytes) + <usize>i);
         }
-        let scene = parseJSON(String.fromCharCodes(chars));
-        if (scene == null) {
-            context.log("rive3d: scene blob is not JSON");
+        let json = parseJSON(String.fromCharCodes(chars));
+        if (json == null) {
+            context.log("rive3d: scene " + index.toString() + " is not JSON");
             return false;
         }
-        this.loadScene(context, scene);
+
+        let bindings = this.scene.bindings;
+        for (let i = 0; i < bindings.length; i++) {
+            bindings[i].detach();
+        }
+        let previous = this.scene.input;
+        this.scene = new Scene();
+        // The pointer is where it was; keys held across the change are not
+        // this scene's.
+        this.scene.input.pointerX = previous.pointerX;
+        this.scene.input.pointerY = previous.pointerY;
+        this.draws = [];
+        this.lights = [];
+        this.behaviours = [];
+        this.cameraEntity = null;
+        this.started = false;
+        this.sceneIndex = index;
+        this.loadScene(context, json);
+
+        let property = this.sceneProperty;
+        if (property != null && property.value != this.scene.name) {
+            property.value = this.scene.name;
+        }
         return true;
     }
 
@@ -182,6 +292,7 @@ export class Main extends Layout {
         this.passDesc.depthStoreOp = StoreOp.discard;
 
         let world = this.scene;
+        world.name = scene.stringOr("name", "");
         world.width = <f32>this.width;
         world.height = <f32>this.height;
         let entities = scene.get("entities");
@@ -204,6 +315,12 @@ export class Main extends Layout {
                 entity.scaleX = component(t, 6, 1);
                 entity.scaleY = component(t, 7, 1);
                 entity.scaleZ = component(t, 8, 1);
+                let tags = json.get("tags");
+                if (tags != null) {
+                    for (let k = 0; k < tags.length; k++) {
+                        entity.tags.push(tags.at(k).str);
+                    }
+                }
                 world.entities.push(entity);
             }
         }
@@ -240,21 +357,16 @@ export class Main extends Layout {
             }
         }
 
-        let models = new Array<Model?>();
-        for (let i = 0; i < MESH_COUNT; i++) {
-            models.push(this.loadModel(context, i));
-        }
-
         let draws = scene.get("draws");
         if (draws != null) {
             for (let i = 0; i < draws.length; i++) {
                 let entry = draws.at(i);
                 let meshIndex = entry.intOr("mesh", -1);
                 let entity = this.entityAt(entry.intOr("entity", -1));
-                if (entity == null || meshIndex < 0 || meshIndex >= models.length) {
+                if (entity == null) {
                     continue;
                 }
-                let model = models[meshIndex];
+                let model = this.modelAt(context, meshIndex);
                 let pipeline = this.pipelineFor(context, entry.intOr("shader", 0));
                 if (model == null || pipeline == null) {
                     continue;
@@ -262,7 +374,10 @@ export class Main extends Layout {
                 let color = entry.numbers("color");
                 for (let p = 0; p < model.parts.length; p++) {
                     let part = model.parts[p];
-                    let draw = new Draw(entity, part, pipeline, this.frameUbo);
+                    let draw = new Draw(entity, part, pipeline);
+                    // A material's texture replaces the model's own.
+                    let override = entry.intOr("texture", -1);
+                    draw.texture = override >= 0 ? override : part.texture;
                     draw.r = component(color, 0, 1) * part.r;
                     draw.g = component(color, 1, 1) * part.g;
                     draw.b = component(color, 2, 1) * part.b;
@@ -271,8 +386,30 @@ export class Main extends Layout {
             }
         }
 
-        this.behaviours = createBehaviours(world);
+        this.behaviours = createBehaviours(this.sceneIndex, world, this.viewModel);
+        for (let i = 0; i < world.bindings.length; i++) {
+            world.bindings[i].attach();
+        }
         this.updateWorlds();
+    }
+
+    // A mesh is read from its blob the first time a scene draws it.
+    private modelAt(context: Context, index: i32): Model? {
+        if (index < 0 || index >= this.models.length) {
+            return null;
+        }
+        if (!this.modelTried[index]) {
+            this.modelTried[index] = true;
+            let model = this.loadModel(context, index);
+            if (model != null) {
+                for (let p = 0; p < model.parts.length; p++) {
+                    let part = model.parts[p];
+                    part.texture = part.texture >= 0 ? meshTexture(index, part.texture) : -1;
+                }
+            }
+            this.models[index] = model;
+        }
+        return this.models[index];
     }
 
     private entityAt(index: i32): Entity? {
@@ -379,6 +516,9 @@ export class Main extends Layout {
                     prim.attribute("TEXCOORD_0"), prim.indices, world);
                 if (part != null) {
                     if (prim.material >= 0 && prim.material < glb.materials.length) {
+                        // Holds the material index until `modelAt` turns
+                        // it into a texture index.
+                        part.texture = prim.material;
                         let material = glb.materials[prim.material];
                         // glTF colours are linear; the object colour the
                         // shader receives is sRGB, like a material's tint.
@@ -464,6 +604,46 @@ export class Main extends Layout {
         );
     }
 
+    // The view of a texture once its image has decoded, else null.
+    private textureView(index: i32): GPUTextureView? {
+        if (index < 0 || index >= this.images.length) {
+            return null;
+        }
+        let view = this.textureViews[index];
+        if (view == null) {
+            let image = this.images[index];
+            if (image != null && image.width > 0) {
+                view = image.view();
+                this.textureViews[index] = view;
+            }
+        }
+        return view;
+    }
+
+    // Gives the draw a bind group. Images can decode after the first frames,
+    // so a textured draw starts on the white stand-in and is rebound once.
+    private bind(draw: Draw): void {
+        if (draw.group != null && (draw.textured || draw.texture < 0)) {
+            return;
+        }
+        let view = this.textureView(draw.texture);
+        if (view == null && draw.group != null) {
+            return;
+        }
+        let textured = view != null;
+        if (view == null) {
+            view = this.whiteView;
+        }
+        if (view == null) {
+            return;
+        }
+        draw.group = new GPUBindGroup(draw.pipeline.getBindGroupLayout(0), [
+            new GPUBindGroupUBO(0, this.frameUbo),
+            new GPUBindGroupUBO(1, draw.ubo),
+        ], [new GPUBindGroupTexture(2, view)], [new GPUBindGroupSampler(3, this.textureSampler)]);
+        draw.textured = textured;
+    }
+
     private makeDepth(): void {
         let desc = new GPUTextureDesc();
         desc.width = this.width;
@@ -507,6 +687,40 @@ export class Main extends Layout {
         scene.input.pointerDeltaX = 0;
         scene.input.pointerDeltaY = 0;
         this.updateWorlds();
+
+        let events = scene.events;
+        let vm = this.viewModel;
+        if (events.length > 0) {
+            if (vm != null) {
+                for (let i = 0; i < events.length; i++) {
+                    let trigger = vm.getTrigger(events[i]);
+                    if (trigger != null) {
+                        trigger.fire();
+                    }
+                }
+            }
+            scene.events = [];
+        }
+
+        let pending = scene.pending;
+        if (pending != "") {
+            scene.pending = "";
+            let index = this.indexOfScene(pending);
+            if (index < 0) {
+                let context = this.context;
+                if (context != null) {
+                    context.log("rive3d: no scene named " + pending);
+                }
+                // Says what the scene still is to a host that asked for another.
+                let property = this.sceneProperty;
+                if (property != null && property.value != scene.name) {
+                    property.value = scene.name;
+                }
+            } else {
+                // Loading the scene it is already in starts it over.
+                this.openScene(index);
+            }
+        }
         return true;
     }
 
@@ -524,6 +738,10 @@ export class Main extends Layout {
         // the pointer last was.
         input.pointerX = event.position.x;
         input.pointerY = event.position.y;
+        // Nor is whatever it moved before the press part of the drag: a
+        // touch, or a click in a page, arrives with no moves leading to it.
+        input.pointerDeltaX = 0;
+        input.pointerDeltaY = 0;
         input.pointerDown = true;
         for (let i = 0; i < this.behaviours.length; i++) {
             this.behaviours[i].onPointerDown(input.pointerX, input.pointerY);
@@ -644,6 +862,7 @@ export class Main extends Layout {
             if (!draw.entity.shown) {
                 continue;
             }
+            this.bind(draw);
             (draw.entity.world * draw.part.local).writeToBuffer(scratch, 0);
             writeF32(scratch, 16, draw.r);
             writeF32(scratch, 17, draw.g);
@@ -657,14 +876,15 @@ export class Main extends Layout {
         let current: GPUPipeline? = null;
         for (let i = 0; i < draws.length; i++) {
             let draw = draws[i];
-            if (!draw.entity.shown) {
+            let group = draw.group;
+            if (!draw.entity.shown || group == null) {
                 continue;
             }
             if (draw.pipeline != current) {
                 current = draw.pipeline;
                 pass.setPipeline(draw.pipeline);
             }
-            pass.setBindGroup(0, draw.group);
+            pass.setBindGroup(0, group);
             pass.setVertexBuffer(0, draw.part.vertices);
             pass.setIndexBuffer(draw.part.indices, <u32>IndexFormat.uint32);
             pass.drawIndexed(draw.part.indexCount);

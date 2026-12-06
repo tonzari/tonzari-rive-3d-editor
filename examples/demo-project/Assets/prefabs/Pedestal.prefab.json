@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "description": "A plinth with an exhibit turning on it. Override the exhibit's mesh, material and spin per instance.",
+  "entities": [
+    {
+      "id": "pedestal",
+      "name": "Pedestal",
+      "parent": null,
+      "enabled": true,
+      "tags": [
+        "exhibit"
+      ],
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "components": []
+    },
+    {
+      "id": "base",
+      "name": "Base",
+      "parent": "pedestal",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          0.2,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1.5,
+          0.4,
+          1.5
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Cylinder.glb",
+            "material": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "exhibit",
+      "name": "Exhibit",
+      "parent": "pedestal",
+      "enabled": true,
+      "tags": [],
+      "transform": {
+        "position": [
+          0,
+          1.05,
+          0
+        ],
+        "rotation": [
+          0,
+          20,
+          0
+        ],
+        "scale": [
+          0.8,
+          0.8,
+          0.8
+        ]
+      },
+      "components": [
+        {
+          "type": "rive3d.core/MeshRenderer",
+          "props": {
+            "mesh": "rive3d.core:models/Cube.glb",
+            "material": "e1a74357-b6d9-45f7-aa37-1c53199f28b9"
+          }
+        },
+        {
+          "type": "example.studio-kit/Spin",
+          "props": {
+            "speed": 45,
+            "axis": "y"
+          }
+        }
+      ]
+    }
+  ]
+}

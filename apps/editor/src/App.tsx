@@ -2,7 +2,7 @@ import { DockviewReact, type DockviewReadyEvent, type IDockviewPanelProps } from
 import { Hammer, Move3d, Play, Redo2, Rotate3d, Save, Scaling, Square, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api } from "@/lib/api";
+import { BuildDialog } from "@/BuildDialog";
 import { connectPreview, setPlaying, usePreview } from "@/lib/preview";
 import { cn } from "@/lib/utils";
 import { Console } from "@/panels/Console";
@@ -12,8 +12,8 @@ import { ProjectPanel } from "@/panels/ProjectPanel";
 import { RenderView } from "@/panels/RenderView";
 import { SceneView } from "@/panels/SceneView";
 import {
-  type GizmoMode, applyAsset, deleteEntity, duplicateEntity, loadProject, logMessage, redo, saveScene,
-  setGizmo, undo, useEditor,
+  type GizmoMode, deleteEntity, duplicateEntity, loadProject, redo, saveScene, setGizmo, switchTo, undo,
+  useEditor,
 } from "@/store/editor";
 
 const panels: Record<string, React.FunctionComponent<IDockviewPanelProps>> = {
@@ -63,20 +63,10 @@ function Toolbar() {
   const canUndo = useEditor((s) => s.past.length > 0);
   const canRedo = useEditor((s) => s.future.length > 0);
   const playing = usePreview((s) => s.playing);
-  const [building, setBuilding] = useState(false);
+  const [buildOpen, setBuildOpen] = useState(false);
   const scenes = (project?.assets ?? []).filter((a) => a.type === "scene");
-
-  const build = async () => {
-    setBuilding(true);
-    try {
-      const result = await api.build();
-      if (result.ok) logMessage("info", `Built the .riv into ${result.outputDir}`);
-      else logMessage("error", `Build failed:\n${result.log.join("\n")}`);
-    } catch (error) {
-      logMessage("error", `Build failed: ${(error as Error).message}`);
-    }
-    setBuilding(false);
-  };
+  // A prefab open for editing sits in the list beside the scenes, to get back from.
+  const openPrefab = (project?.assets ?? []).find((a) => a.guid === sceneGuid && a.type === "prefab");
 
   return (
     <header className="flex h-9 shrink-0 items-center gap-1 border-b bg-panel px-2">
@@ -85,11 +75,12 @@ function Toolbar() {
         aria-label="Scene"
         className="h-6 max-w-44 cursor-pointer rounded-sm border border-input bg-background px-1.5 text-xs outline-none"
         value={sceneGuid ?? ""}
-        onChange={(event) => void applyAsset(event.target.value)}
+        onChange={(event) => void switchTo(event.target.value)}
       >
+        {openPrefab && <option value={openPrefab.guid}>{openPrefab.name} (prefab)</option>}
         {scenes.map((scene) => <option key={scene.guid} value={scene.guid}>{scene.name}</option>)}
       </select>
-      <Button variant="ghost" size="sm" disabled={!dirty} onClick={() => void saveScene()} title="Save scene (⌘S)">
+      <Button variant="ghost" size="sm" disabled={!dirty} onClick={() => void saveScene()} title={openPrefab ? "Save the prefab, which changes every scene that uses it (⌘S)" : "Save scene (⌘S)"}>
         <Save /> Save{dirty && <span className="size-1.5 rounded-full bg-amber-400" />}
       </Button>
       <div className="mx-1 h-4 w-px bg-input" />
@@ -115,9 +106,10 @@ function Toolbar() {
           {playing ? <><Square /> Stop</> : <><Play /> Play</>}
         </Button>
       </div>
-      <Button variant="secondary" size="sm" disabled={building} onClick={() => void build()} title="Write a signed .riv of this scene (needs `rive login`)">
-        <Hammer /> {building ? "Building…" : "Build .riv"}
+      <Button variant="secondary" size="sm" disabled={!project} onClick={() => setBuildOpen(true)} title="Build the project, or the open scene, into a .riv file">
+        <Hammer /> Build .riv
       </Button>
+      {buildOpen && <BuildDialog onClose={() => setBuildOpen(false)} />}
     </header>
   );
 }

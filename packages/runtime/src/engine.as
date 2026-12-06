@@ -30,6 +30,7 @@ export namespace Key {
 /// them and the parent's every frame, after every behaviour has updated.
 export class Entity {
     name: string = "";
+    tags: Array<string> = [];
     parent: Entity? = null;
     x: f32 = 0;
     y: f32 = 0;
@@ -45,6 +46,10 @@ export class Entity {
     world: Mat4 = Mat4.identity();
     /// False when this entity or one above it is not visible.
     shown: bool = true;
+
+    hasTag(tag: string): bool {
+        return this.tags.indexOf(tag) >= 0;
+    }
 
     /// Turns the entity so its forward (-Z) axis points at a position given
     /// in its parent's space, keeping +Y up. Cameras and directional lights
@@ -105,7 +110,16 @@ export class Input {
     }
 }
 
+/// A field of a behaviour that follows a property of the riv's view model.
+/// The compiler writes these for exposed fields; scripts do not use them.
+export class Binding {
+    attach(): void {}
+    detach(): void {}
+}
+
 export class Scene {
+    /// The scene's name in the project.
+    name: string = "";
     /// Parents come before their children.
     entities: Array<Entity> = [];
     input: Input = new Input();
@@ -114,6 +128,46 @@ export class Scene {
     /// Size of the riv in pixels.
     width: f32 = 0;
     height: f32 = 0;
+
+    /// True when the app around the riv has its view model bound, so exposed
+    /// fields follow it and events reach it.
+    hosted: bool = false;
+    /// The scene `load` asked for, until the frame ends and it is loaded.
+    pending: string = "";
+    /// Events emitted this frame, for the runtime to pass to the host.
+    events: Array<string> = [];
+    bindings: Array<Binding> = [];
+
+    /// Leaves this scene for another of the riv, by name, once this frame's
+    /// updates are done. Everything in this scene goes; the other starts
+    /// from its beginning. A name the riv has no scene for is logged and
+    /// ignored.
+    load(name: string): void {
+        this.pending = name;
+    }
+
+    /// The first entity with this tag, or null.
+    findWithTag(tag: string): Entity? {
+        let entities = this.entities;
+        for (let i = 0; i < entities.length; i++) {
+            if (entities[i].hasTag(tag)) {
+                return entities[i];
+            }
+        }
+        return null;
+    }
+
+    /// Every entity with this tag, in scene order.
+    findAllWithTag(tag: string): Array<Entity> {
+        let out = new Array<Entity>();
+        let entities = this.entities;
+        for (let i = 0; i < entities.length; i++) {
+            if (entities[i].hasTag(tag)) {
+                out.push(entities[i]);
+            }
+        }
+        return out;
+    }
 
     /// The first entity with this name, or null.
     find(name: string): Entity? {
@@ -132,6 +186,13 @@ export class Behaviour {
     /// The entity this component is on. Set before `start`.
     entity: Entity = new Entity();
     scene: Scene = new Scene();
+
+    /// Tells the app around the riv that something happened, by firing the
+    /// trigger property of that name. The name must be one of the `events`
+    /// in the component's definition.
+    emit(event: string): void {
+        this.scene.events.push(event);
+    }
 
     /// Called once, after the whole scene has loaded.
     start(): void {}

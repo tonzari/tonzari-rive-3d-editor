@@ -4,11 +4,11 @@
 import { type Entity, MESH_RENDERER, type SceneDoc, fovFromLens, resolvedProps } from "@rive3d/core";
 import { GizmoHelper, GizmoViewport, Grid, OrbitControls, TransformControls, useGLTF } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { assetUrl } from "@/lib/api";
 import {
-  ASSET_DRAG_TYPE, applyAsset, componentDef, loadMaterial, resolveAsset, select, updateEntity, useEditor,
+  ASSET_DRAG_TYPE, applyAsset, componentDef, loadMaterial, resolveAsset, select, setTransform, useEditor,
 } from "@/store/editor";
 
 const DEG = Math.PI / 180;
@@ -23,6 +23,27 @@ function Model({ guid, materialRef }: { guid: string; materialRef: unknown }) {
     if (materialAsset) void loadMaterial(materialAsset.guid);
   }, [materialAsset]);
 
+  // Laid out as the runtime samples it: glTF texture coordinates, repeating.
+  const textureAsset = resolveAsset(material?.texture);
+  const [texture, setTexture] = useState<THREE.Texture | null>(null);
+  useEffect(() => {
+    if (!textureAsset) {
+      setTexture(null);
+      return;
+    }
+    let live = true;
+    const loaded = new THREE.TextureLoader().load(assetUrl(textureAsset.guid), (t) => {
+      if (live) setTexture(t);
+    });
+    loaded.colorSpace = THREE.SRGBColorSpace;
+    loaded.flipY = false;
+    loaded.wrapS = loaded.wrapT = THREE.RepeatWrapping;
+    return () => {
+      live = false;
+      loaded.dispose();
+    };
+  }, [textureAsset?.guid]);
+
   // The runtime shades with diffuse light only, so Lambert is the closest
   // stock material; the tint multiplies the model's own colours as it does there.
   const scene = useMemo(() => {
@@ -34,10 +55,11 @@ function Model({ guid, materialRef }: { guid: string; materialRef: unknown }) {
       const source = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
       const base = source?.color ?? new THREE.Color(1, 1, 1);
       const color = new THREE.Color().setRGB(tint[0], tint[1], tint[2], THREE.SRGBColorSpace).multiply(base);
-      mesh.material = new THREE.MeshLambertMaterial({ color });
+      // A material's texture replaces the one that came with the model.
+      mesh.material = new THREE.MeshLambertMaterial({ color, map: textureAsset ? texture : (source?.map ?? null) });
     });
     return clone;
-  }, [gltf, material]);
+  }, [gltf, material, texture, textureAsset?.guid]);
   return <primitive object={scene} />;
 }
 
@@ -154,7 +176,7 @@ function Gizmo() {
   const selectedId = useEditor((s) => s.selectedId);
   const mode = useEditor((s) => s.gizmo);
   // Re-read after the entity's group has mounted.
-  const scene = useEditor((s) => s.scene);
+  const scene = useEditor((s) => s.view);
   const exists = scene?.entities.some((e) => e.id === selectedId && e.enabled);
   const object = selectedId && exists ? objects.get(selectedId) : undefined;
   // An undo can remove the selected entity; its object leaves the graph first.
@@ -166,12 +188,10 @@ function Gizmo() {
       size={0.8}
       onObjectChange={() => {
         const round = (n: number) => Math.round(n * 1000) / 1000;
-        updateEntity(selectedId, (entity) => {
-          entity.transform = {
-            position: object.position.toArray().map(round) as [number, number, number],
-            rotation: [object.rotation.x, object.rotation.y, object.rotation.z].map((r) => round(r / DEG)) as [number, number, number],
-            scale: object.scale.toArray().map(round) as [number, number, number],
-          };
+        setTransform(selectedId, {
+          position: object.position.toArray().map(round) as [number, number, number],
+          rotation: [object.rotation.x, object.rotation.y, object.rotation.z].map((r) => round(r / DEG)) as [number, number, number],
+          scale: object.scale.toArray().map(round) as [number, number, number],
         }, "gizmo");
       }}
     />
@@ -179,7 +199,8 @@ function Gizmo() {
 }
 
 function SceneContents() {
-  const scene = useEditor((s) => s.scene);
+  // The view, so a prefab instance shows as the entities it stands for.
+  const scene = useEditor((s) => s.view);
   if (!scene) return null;
   const [br, bg, bb] = scene.settings.background;
   const [ar, ag, ab] = scene.settings.ambient;

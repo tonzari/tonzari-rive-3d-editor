@@ -1,9 +1,10 @@
 // pnpm compile <project-dir> [--scene <ref>] [--out <dir>]
-// Compiles one scene to a Rive project and prints where it went.
+// Compiles the project's scenes, or just the one named, to a Rive project
+// and prints where it went.
 import { join, resolve } from "node:path";
 import { SceneDoc } from "@rive3d/core";
-import { loadProject, readJson, resolveAssetRef } from "@rive3d/core/project";
-import { compileScene } from "./index.ts";
+import { buildScenes, loadProject, readJson, resolveAssetRef } from "@rive3d/core/project";
+import { compileScenes } from "./index.ts";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -16,12 +17,14 @@ const projectDir = resolve(args[0] ?? ".");
 
 const project = await loadProject(projectDir);
 for (const problem of project.problems) console.warn("warning:", problem);
-const sceneAsset = resolveAssetRef(project, sceneRef ?? project.manifest.mainScene);
-if (!sceneAsset || sceneAsset.type !== "scene") {
-  console.error(`No scene to compile (${sceneRef ?? project.manifest.mainScene ?? "no mainScene"})`);
+const named = sceneRef ? resolveAssetRef(project, sceneRef) : undefined;
+const assets = sceneRef ? (named?.type === "scene" ? [named] : []) : buildScenes(project);
+if (assets.length === 0) {
+  console.error(sceneRef ? `No scene ${sceneRef}` : "The project lists no scenes to build");
   process.exit(1);
 }
-const scene = await readJson(sceneAsset.file, SceneDoc);
-const result = await compileScene(project, scene, out ? resolve(out) : join(project.dir, ".rive3d", "build"));
+const scenes = [];
+for (const asset of assets) scenes.push({ name: asset.name, doc: await readJson(asset.file, SceneDoc) });
+const result = await compileScenes(project, scenes, out ? resolve(out) : join(project.dir, ".rive3d", "build"));
 for (const warning of result.warnings) console.warn("warning:", warning);
-console.log(`${sceneAsset.name}: ${JSON.stringify(result.stats)}\n${result.outDir}`);
+console.log(`${assets.map((a) => a.name).join(", ")}: ${JSON.stringify(result.stats)}\n${result.outDir}`);
