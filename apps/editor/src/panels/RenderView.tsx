@@ -2,7 +2,8 @@
 // process, which recompiles on every edit. While playing, pointer input over
 // the picture goes to the riv.
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ExternalLink } from "lucide-react";
+import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { onFrame, riveKey, sendKey, sendPointer, usePreview } from "@/lib/preview";
 
@@ -14,6 +15,12 @@ export function RenderView() {
   const toggleStats = () => {
     localStorage.setItem(STATS_KEY, showStats ? "0" : "1");
     setShowStats(!showStats);
+  };
+  // Rive draws its status bar only in its own window, never into the frames shown here.
+  const [windowError, setWindowError] = useState<string | null>(null);
+  const openWindow = () => {
+    setWindowError(null);
+    api.riveWindow().catch((error: Error) => setWindowError(error.message));
   };
   const { connected, playing, fps, captureMs, viewport, compiled } = usePreview();
 
@@ -83,6 +90,17 @@ export function RenderView() {
               Offline
             </div>
           )}
+          {windowError && <div role="alert" className="flex h-6 items-center rounded-md bg-black/10 px-2 text-destructive">{windowError}</div>}
+          <button
+            type="button"
+            disabled={!compiled?.ok}
+            title="Open this riv in Rive's own window, which plays it with Rive's status bar: frame rate, advance and record times, script heap, memory"
+            className="flex h-6 cursor-default items-center gap-1.5 rounded-md bg-black/10 px-2 text-white/70 outline-none hover:text-white focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50"
+            onClick={openWindow}
+          >
+            Rive window
+            <ExternalLink className="size-3" />
+          </button>
           <div className="rounded-md bg-black/10 text-white/70">
           <button
             type="button"

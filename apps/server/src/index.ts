@@ -202,6 +202,31 @@ const nameShaders = (lines: string[], shaders: CompileResult["shaders"]) =>
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Rive's own preview window on the preview's build, for its status bar: frame
+// rate, advance and record times, script heap and memory, which Rive draws
+// only there and never into the frames this server streams. It watches the
+// build folder, so it follows every compile by itself.
+let riveWindow: ChildProcess | null = null;
+
+function closeRiveWindow(): void {
+  riveWindow?.kill();
+  riveWindow = null;
+}
+
+function openRiveWindow(): void {
+  if (!existsSync(join(buildDir, "rive.yaml"))) throw new HttpError(409, "There is no build to show yet");
+  // A window that is already up is replaced, which also brings it to the front.
+  closeRiveWindow();
+  const { width, height } = project.manifest.render;
+  const proc = spawn("rive", [buildDir, `--viewport=${width}x${height}`], { stdio: "ignore" });
+  riveWindow = proc;
+  const gone = () => {
+    if (riveWindow === proc) riveWindow = null;
+  };
+  proc.on("error", gone);
+  proc.on("exit", gone);
+}
+
 async function frameLoop(): Promise<never> {
   let last = performance.now();
   let stats = { frames: 0, capture: 0, since: performance.now() };
@@ -268,6 +293,7 @@ async function switchProject(dir: string): Promise<void> {
   while (loopBusy) await sleep(5);
   rive?.quit();
   rive = null;
+  closeRiveWindow();
   pendingScene = null;
   liveScene = null;
   playing = false;
@@ -928,6 +954,12 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  // Opens the preview's build in Rive's own window, status bar and all.
+  if (req.method === "POST" && parts[1] === "preview" && parts[2] === "window") {
+    openRiveWindow();
+    return send(res, 200, { ok: true });
+  }
+
   // Shows a built file in the system's file manager.
   if (req.method === "POST" && parts[1] === "build" && parts[2] === "reveal") {
     const { name } = JSON.parse((await body(req, 4096)).toString() || "{}");
@@ -1108,6 +1140,7 @@ http.listen(PORT, "127.0.0.1", () => {
 });
 const shutdown = () => {
   rive?.quit();
+  closeRiveWindow();
   process.exit(0);
 };
 process.on("SIGINT", shutdown);
