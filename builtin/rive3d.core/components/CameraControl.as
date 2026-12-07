@@ -5,6 +5,7 @@ import { Behaviour } from "rive3d";
 export class CameraControl extends Behaviour {
     focalLength: f32 = 35;
     aperture: f32 = 2.8;
+    focusDistance: f32 = 5;
 
     override update(dt: f32): void {
         let camera = this.entity.camera;
@@ -13,5 +14,6 @@ export class CameraControl extends Behaviour {
         }
         camera.focalLength = Mathf.max(1, this.focalLength);
         camera.aperture = Mathf.max(0.5, this.aperture);
+        camera.focusDistance = Mathf.max(0.01, this.focusDistance);
     }
 }

@@ -106,6 +106,20 @@ export const FieldDef = z.object({
   max: z.number().optional(),
   step: z.number().optional(),
   unit: z.string().optional(),
+  /** For `number` fields with a `min` and a `max`: shows a slider between them. One with `stops` has a slider anyway. */
+  slider: z.boolean().optional(),
+  /**
+   * For `number` fields: values a slider has marks at, in rising order.
+   * They sit at even distances along it whatever lies between them, as the
+   * f-numbers of a lens ring do.
+   */
+  stops: z.array(z.number()).optional(),
+  /**
+   * Whether the slider lands only on its `stops`: true unless said
+   * otherwise. Holding Alt while dragging does the opposite, and the number
+   * box takes any value either way.
+   */
+  snap: z.boolean().optional(),
   options: z.array(z.string()).optional(),
   /** For `asset` fields: which kind of asset the field holds. */
   assetType: AssetType.optional(),
@@ -283,7 +297,7 @@ export const LensDoc = z.object({
   version: z.literal(1).default(1),
   /** In mm, on a full-frame sensor. */
   focalLength: z.number().min(1).max(2000).default(35),
-  /** The f-number. Nothing draws with it yet. */
+  /** The f-number: the lower, the more a camera blurs what is out of focus. */
   aperture: z.number().min(0.5).max(64).default(2.8),
 });
 export type LensDoc = z.infer<typeof LensDoc>;
@@ -309,6 +323,9 @@ export function resolvedProps(def: ComponentDef | undefined, instance: Component
 
 /** The keys of a camera's props that its lens fills in while they are unset. */
 export const LENS_KEYS = ["focalLength", "aperture"] as const;
+
+/** The keys of a Camera Control's props that its camera fills in while they are unset. */
+export const CAMERA_CONTROL_KEYS = [...LENS_KEYS, "focusDistance"] as const;
 
 /** What a camera shoots with: each value its own where it has one, else its lens's. */
 export function cameraOptics(lens: LensDoc, props: Record<string, unknown>): Pick<LensDoc, (typeof LENS_KEYS)[number]> {

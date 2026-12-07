@@ -30,8 +30,13 @@ export namespace Key {
 export class Camera {
     /// In mm, on a full-frame sensor: 24 is wide, 85 is long.
     focalLength: f32 = 35;
-    /// The f-number. Nothing draws with it yet.
+    /// The f-number. The lower it is, the more what is out of focus blurs.
     aperture: f32 = 2.8;
+    /// How far from the camera things are sharp, in scene units, taken as
+    /// metres.
+    focusDistance: f32 = 5;
+    /// False draws everything sharp, whatever the aperture.
+    depthOfField: bool = true;
     near: f32 = 0.1;
     far: f32 = 200;
 }

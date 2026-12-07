@@ -39,6 +39,12 @@ fn shade(s: Surface) -> vec3<f32> {
 
 The types are `f32` (a slider when it has a range), `bool` (0 or 1 in the shader), `vec2`, `vec3`, `vec4` and `color` (picked in sRGB, linear in the shader). Each shows in the Inspector under the material's shader, and a material stores only the values that differ from the shader's defaults. The Scene view draws every material as a plain lit surface; Riv Render shows the shader.
 
+## Cameras and depth of field
+
+A camera has a focal length and an aperture, its own or its lens asset's, and a focus distance. What is at the focus distance is sharp; what is nearer or farther blurs as it would through that lens on a full-frame sensor, taking one unit of the scene as a metre. A lower aperture, a longer focal length and a nearer focus all blur more: an 85 mm at f/1.8 focused at 3 m leaves little else sharp, a 24 mm at f/8 nearly everything.
+
+The Scene view draws everything sharp, and shows what is in focus as a frame in front of the camera; Riv Render shows the blur. **Depth of field** on the camera turns it off, which also saves the riv the passes that draw it. A script sets `camera.focusDistance`, and a Camera Control lets the app around the riv set it.
+
 ## Working with the Rive editor
 
 A project can be linked to a file in your Rive account, to make UI, animation and state machines around the 3D scenes in the Rive editor. File, Rive editor… does it:

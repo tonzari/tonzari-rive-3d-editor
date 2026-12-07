@@ -264,11 +264,32 @@ export async function loadLens(guid: string, force = false): Promise<void> {
   }
 }
 
+/** The lens being written for each guid, and the one to write after it. */
+const lensWrites = new Map<string, { next: LensDoc | null }>();
+
+/** Saves a lens. Dragging a value saves many times over: one write at a time, the latest last. */
 export async function saveLens(guid: string, doc: LensDoc): Promise<void> {
   set((s) => ({ lenses: { ...s.lenses, [guid]: doc } }));
-  await api.saveAsset(guid, doc);
-  // Every camera that looks through it changes, in the preview too.
-  push();
+  const writing = lensWrites.get(guid);
+  if (writing) {
+    writing.next = doc;
+    return;
+  }
+  const state: { next: LensDoc | null } = { next: doc };
+  lensWrites.set(guid, state);
+  try {
+    while (state.next) {
+      const current = state.next;
+      state.next = null;
+      await api.saveAsset(guid, current);
+      // Every camera that looks through it changes, in the preview too.
+      push();
+    }
+  } catch (error) {
+    logMessage("error", `Could not save the lens: ${(error as Error).message}`);
+  } finally {
+    lensWrites.delete(guid);
+  }
 }
 
 /** Sends the open document to the preview. */
