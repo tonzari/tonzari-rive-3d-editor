@@ -7,7 +7,7 @@
 //   name
 //   background [r,g,b]   ambient [r,g,b]
 //   entities [{ name, parent (index or -1), t [position, rotation, scale], tags? }]
-//   camera { entity, focalLength (mm, full frame), aperture (f-number), near, far }
+//   camera { entity, focalLength (mm, full frame), aperture (f-number), focusDistance, depthOfField, near, far }
 //   lights [{ entity, type 0|1, color [r,g,b], range }]
 //   draws  [{ entity, mesh, color [r,g,b], shader, texture, props? }]
 //
@@ -42,12 +42,18 @@ import { GLBLoader, GLBData, JsonValue, parseJSON } from "./glb_loader";
 import { ViewModel, PropertyString } from "rive/data";
 import {
     SCENE_COUNT, MESH_COUNT, TEXTURE_COUNT, sceneName, sceneBlob, meshBlob, meshTexture, surfaceShader,
-    textureImage,
+    textureImage, dofShader,
 } from "./assets";
 import { Behaviour, Camera, Entity, Scene } from "./engine";
 import { createBehaviours } from "./behaviours";
 
-const FRAME_BYTES: u32 = 240;
+const FRAME_BYTES: u32 = 272;
+const DOF_BYTES: u32 = 32;
+/// The widest blur the depth of field draws, as a radius in the picture's
+/// height. More than this is drawn as this much.
+const MAX_BLUR: f32 = 0.028;
+/// A full-frame sensor is 24 mm tall.
+const SENSOR_HEIGHT: f32 = 24;
 /// The model matrix and the colour, which every material's uniform starts with.
 const OBJECT_FLOATS: i32 = 20;
 const VERTEX_FLOATS: i32 = 8;
@@ -151,6 +157,27 @@ export class Main extends Layout {
     frameUbo: GPUBuffer = new GPUBuffer(BufferUsage.uniform, FRAME_BYTES);
     frameData: ArrayBuffer = new ArrayBuffer(FRAME_BYTES);
     passDesc: GPUPassDesc = new GPUPassDesc();
+    sceneColor: GPUColorAttachment = new GPUColorAttachment();
+
+    // Depth of field. The scene is drawn into `sceneCanvas` with each
+    // pixel's blur in its alpha, then `dof.wgsl` halves it, blurs the half
+    // and lays that over the sharp picture, into `canvas`. All of it is made
+    // the first time a camera asks for it.
+    sceneCanvas: GPUCanvas? = null;
+    dofUbo: GPUBuffer = new GPUBuffer(BufferUsage.uniform, DOF_BYTES);
+    dofData: ArrayBuffer = new ArrayBuffer(DOF_BYTES);
+    dofSampler: GPUSampler = new GPUSampler(
+        Filter.linear, Filter.linear, Filter.nearest, WrapMode.clampToEdge, WrapMode.clampToEdge,
+        <CompareFunction>0xFFFFFFFF, 1, 0, 0);
+    /// One for each pass: prefilter, blur, combine.
+    dofPipelines: Array<GPUPipeline> = [];
+    /// What each pass reads and where the first two draw. Made again after a resize.
+    dofGroups: Array<GPUBindGroup> = [];
+    dofViews: Array<GPUTextureView> = [];
+    dofColor: GPUColorAttachment = new GPUColorAttachment();
+    dofPass: GPUPassDesc = new GPUPassDesc();
+    /// This host could not make it, so everything is drawn sharp.
+    dofFailed: bool = false;
     sampler: ImageSampler = ImageSampler(ImageWrap.clamp, ImageWrap.clamp, ImageFilter.bilinear);
 
     pipelineIds: Array<i32> = [];
@@ -294,7 +321,7 @@ export class Main extends Layout {
 
     private loadScene(context: Context, scene: JsonValue): void {
         let background = scene.numbers("background");
-        let attachment = new GPUColorAttachment();
+        let attachment = this.sceneColor;
         attachment.loadOp = LoadOp.clear;
         attachment.storeOp = StoreOp.store;
         attachment.clearR = component(background, 0, 0.08);
@@ -343,6 +370,8 @@ export class Main extends Layout {
             let optics = new Camera();
             optics.focalLength = <f32>camera.numberOr("focalLength", 35);
             optics.aperture = <f32>camera.numberOr("aperture", 2.8);
+            optics.focusDistance = <f32>camera.numberOr("focusDistance", 5);
+            optics.depthOfField = camera.numberOr("depthOfField", 0) > 0;
             optics.near = <f32>camera.numberOr("near", 0.1);
             optics.far = <f32>camera.numberOr("far", 200);
             this.camera = optics;
@@ -665,6 +694,97 @@ export class Main extends Layout {
         draw.textured = textured;
     }
 
+    // One pass of the depth of field, drawing into a target of this format.
+    private dofPipeline(context: Context, index: i32, format: TextureFormat): GPUPipeline? {
+        let shader = dofShader(context, index);
+        if (shader == null) {
+            return null;
+        }
+        let color = new GPUColorTargetDesc();
+        color.format = format;
+        let desc = new GPUPipelineDesc();
+        desc.vertexModule = shader;
+        desc.fragmentModule = shader;
+        desc.vertexEntryPoint = "vs";
+        desc.fragmentEntryPoint = "fs";
+        desc.colorTargets = [color];
+        return new GPUPipeline(desc);
+    }
+
+    // Makes what the depth of field draws with, or what a resize took from
+    // it. False when this host cannot, and then the scene is drawn sharp.
+    private prepareDof(): bool {
+        let context = this.context;
+        let canvas = this.canvas;
+        if (this.dofFailed || context == null || canvas == null) {
+            return false;
+        }
+        let sceneCanvas = this.sceneCanvas;
+        if (sceneCanvas == null) {
+            sceneCanvas = context.gpuCanvas(this.width, this.height);
+            let prefilter = this.dofPipeline(context, 0, TextureFormat.rgba8unorm);
+            let blur = this.dofPipeline(context, 1, TextureFormat.rgba8unorm);
+            let combine = this.dofPipeline(context, 2, <TextureFormat>canvas.format);
+            if (sceneCanvas == null || prefilter == null || blur == null || combine == null) {
+                context.log("rive3d: depth of field is not available on this host");
+                this.dofFailed = true;
+                return false;
+            }
+            this.sceneCanvas = sceneCanvas;
+            this.dofPipelines = [prefilter, blur, combine];
+            this.dofColor.loadOp = LoadOp.clear;
+            this.dofColor.storeOp = StoreOp.store;
+            this.dofPass.color = [this.dofColor];
+        }
+        if (this.dofGroups.length == 0) {
+            let halfWidth = (this.width + 1) / 2;
+            let halfHeight = (this.height + 1) / 2;
+            let desc = new GPUTextureDesc();
+            desc.width = halfWidth;
+            desc.height = halfHeight;
+            desc.format = TextureFormat.rgba8unorm;
+            desc.renderTarget = true;
+            let halved = new GPUTexture(desc).view();
+            let blurred = new GPUTexture(desc).view();
+            let sharp = sceneCanvas.colorView();
+            let pipelines = this.dofPipelines;
+            let ubo = [new GPUBindGroupUBO(0, this.dofUbo)];
+            let sampler = [new GPUBindGroupSampler(2, this.dofSampler)];
+            this.dofViews = [halved, blurred];
+            this.dofGroups = [
+                new GPUBindGroup(pipelines[0].getBindGroupLayout(0), ubo, [new GPUBindGroupTexture(1, sharp)], sampler),
+                new GPUBindGroup(pipelines[1].getBindGroupLayout(0), ubo, [new GPUBindGroupTexture(1, halved)], sampler),
+                new GPUBindGroup(pipelines[2].getBindGroupLayout(0), ubo,
+                    [new GPUBindGroupTexture(1, sharp), new GPUBindGroupTexture(3, blurred)], sampler),
+            ];
+            let data = this.dofData;
+            let aspect = <f32>this.height / <f32>this.width;
+            writeF32(data, 0, 1 / <f32>this.width);
+            writeF32(data, 1, 1 / <f32>this.height);
+            writeF32(data, 2, 1 / <f32>halfWidth);
+            writeF32(data, 3, 1 / <f32>halfHeight);
+            writeF32(data, 4, MAX_BLUR * aspect);
+            writeF32(data, 5, MAX_BLUR);
+            this.dofUbo.update(0, data);
+        }
+        return true;
+    }
+
+    // Blurs what was drawn into `sceneCanvas` by how far out of focus it
+    // is, into `canvas`.
+    private drawDof(canvas: GPUCanvas): void {
+        let views = this.dofViews;
+        for (let i = 0; i < 3; i++) {
+            // The last pass draws into the canvas itself.
+            this.dofColor.view = i < 2 ? views[i] : null;
+            let pass = canvas.beginRenderPass(this.dofPass);
+            pass.setPipeline(this.dofPipelines[i]);
+            pass.setBindGroup(0, this.dofGroups[i]);
+            pass.draw(3);
+            pass.finish();
+        }
+    }
+
     private makeDepth(): void {
         let desc = new GPUTextureDesc();
         desc.width = this.width;
@@ -688,6 +808,12 @@ export class Main extends Layout {
         if (canvas != null) {
             canvas.resize(w, h);
             this.makeDepth();
+            let sceneCanvas = this.sceneCanvas;
+            if (sceneCanvas != null) {
+                sceneCanvas.resize(w, h);
+            }
+            this.dofGroups = [];
+            this.dofViews = [];
         }
     }
 
@@ -838,9 +964,9 @@ export class Main extends Layout {
             view = Mat4.identity();
         }
         let aspect = <f32>this.width / <f32>this.height;
-        // A full-frame sensor is 24 mm tall.
         let optics = this.camera;
-        let fov = 2 * Mathf.atan2(12, Mathf.max(optics.focalLength, 1));
+        let focalLength = Mathf.max(optics.focalLength, 1);
+        let fov = 2 * Mathf.atan2(SENSOR_HEIGHT / 2, focalLength);
         let viewProj = Mat4.perspective(fov, aspect, optics.near, optics.far) * view;
         let frame = this.frameData;
         viewProj.writeToBuffer(frame, 0);
@@ -849,6 +975,28 @@ export class Main extends Layout {
         writeF32(frame, 18, eye.m[14]);
         writeF32(frame, 19, 1);
         writeF32(frame, 25, this.scene.time);
+        // The camera looks along -Z.
+        writeF32(frame, 60, -eye.m[8]);
+        writeF32(frame, 61, -eye.m[9]);
+        writeF32(frame, 62, -eye.m[10]);
+
+        // A thin lens focused at s blurs a point at depth d into a disc of
+        // f * f * (d - s) / (N * d * (s - f)) on the sensor. All but
+        // (d - s) / d is the same for every point, and is the disc of one
+        // infinitely far: here in the widest blur drawn, as the shader has it.
+        let blurScale: f32 = 0;
+        // No lens focuses nearer than this: at twice its focal length the
+        // picture is as large as the thing itself.
+        let focus = Mathf.max(optics.focusDistance, focalLength * 0.002);
+        if (optics.depthOfField && this.prepareDof()) {
+            let disc = focalLength * focalLength / (Mathf.max(optics.aperture, 0.5) * (focus * 1000 - focalLength));
+            blurScale = disc / SENSOR_HEIGHT / 2 / MAX_BLUR;
+        }
+        let blurred = blurScale > 0;
+        writeF32(frame, 64, focus);
+        writeF32(frame, 65, blurScale);
+        // What is behind everything is as far as can be.
+        this.sceneColor.clearA = blurred ? Mathf.min(blurScale, 1) * 0.5 + 0.5 : 1;
 
         let lightCount = 0;
         for (let i = 0; i < this.lights.length; i++) {
@@ -896,7 +1044,9 @@ export class Main extends Layout {
         }
 
         this.passDesc.depthView = depthView;
-        let pass = canvas.beginRenderPass(this.passDesc);
+        let sceneCanvas = this.sceneCanvas;
+        let target: GPUCanvas = blurred && sceneCanvas != null ? sceneCanvas : canvas;
+        let pass = target.beginRenderPass(this.passDesc);
         let current: GPUPipeline? = null;
         for (let i = 0; i < draws.length; i++) {
             let draw = draws[i];
@@ -914,6 +1064,9 @@ export class Main extends Layout {
             pass.drawIndexed(draw.part.indexCount);
         }
         pass.finish();
+        if (blurred) {
+            this.drawDof(canvas);
+        }
         renderer.drawImage(canvas.image, this.sampler, BlendMode.srcOver, 1);
     }
 }

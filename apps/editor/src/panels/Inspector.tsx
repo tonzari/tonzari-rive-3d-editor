@@ -5,12 +5,13 @@
 import {
   CAMERA, CAMERA_CONTROL, type ComponentInstance, DEFAULT_LENS, type Entity, type EntityOrigin, type FieldDef, type LensDoc, MESH_RENDERER,
   type MaterialDoc,
-  type ActionRule, CONDITION_OPS, type Condition, FIELD_PROPERTY_KIND, LENS_KEYS, PROPERTY_NAME, SCENE_INPUTS, type Vec3, actionRule,
+  type ActionRule, CONDITION_OPS, type Condition, CAMERA_CONTROL_KEYS, FIELD_PROPERTY_KIND, LENS_KEYS, PROPERTY_NAME, SCENE_INPUTS, type Vec3, actionRule,
   type ShaderProperty, type ShaderPropertyValue, cameraOptics, canBind, conditionKind, fovFromLens, isSceneInput, overrideKey,
   resolvedProps, shaderInterface, shaderPropertyLabel, shaderPropertyValue,
 } from "@rive3d/core";
-import { ChevronDown, Code2, Copy, Plus, Radio, Trash2, Undo2, X } from "lucide-react";
+import { ChevronDown, Code2, Copy, Link2, Plus, Radio, Trash2, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { NumberInput, NumberSlider, type Scrub, ScrubLabel, hasSlider, inputClass } from "@/components/number";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
@@ -26,47 +27,6 @@ import {
   resolveAsset, revertAllOverrides, revertOverride, saveLens, saveMaterial, setActionRule, setComponentProp, setEntityField, setExposed,
   switchTo, unpackPrefab, useEditor,
 } from "@/store/editor";
-
-const inputClass =
-  "h-[22px] w-full min-w-0 rounded-sm border border-input bg-background px-1.5 text-xs tabular-nums outline-none focus:border-ring";
-
-/** A number box that commits on Enter or blur and steps with the arrow keys. */
-function NumberInput({ value, onChange, step = 0.1, min, max, label }: {
-  value: number; onChange: (value: number) => void; step?: number; min?: number; max?: number; label?: string;
-}) {
-  const [text, setText] = useState<string | null>(null);
-  const clamp = (n: number) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
-  const commit = () => {
-    if (text !== null) {
-      const parsed = Number(text);
-      if (text.trim() !== "" && Number.isFinite(parsed)) onChange(clamp(parsed));
-      setText(null);
-    }
-  };
-  return (
-    <label className="flex min-w-0 flex-1 items-center gap-1">
-      {label && <span className="w-2.5 shrink-0 text-[10px] text-muted-foreground uppercase">{label}</span>}
-      <input
-        className={inputClass}
-        inputMode="decimal"
-        value={text ?? String(Math.round(value * 1000) / 1000)}
-        onChange={(event) => setText(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") setText(null);
-          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-            event.preventDefault();
-            const delta = (event.key === "ArrowUp" ? step : -step) * (event.shiftKey ? 10 : 1);
-            onChange(clamp(Math.round((value + delta) * 1000) / 1000));
-            setText(null);
-          }
-        }}
-      />
-    </label>
-  );
-}
 
 function Vec3Input({ value, onChange, step }: { value: Vec3; onChange: (value: Vec3) => void; step?: number }) {
   return (
@@ -104,22 +64,59 @@ function SelectInput({ value, options, onChange }: {
   );
 }
 
-/** `onRevert` marks the value as an override of a prefab's and offers to drop it. */
-function Row({ label, onRevert, children }: { label: string; onRevert?: () => void; children: React.ReactNode }) {
+/** Something a row's label offers on hover: giving a value back to where it came from. */
+interface LabelAction {
+  icon: React.ReactNode;
+  label: string;
+  title: string;
+  onClick: () => void;
+}
+
+/**
+ * A row's label, 84px wide whatever it holds. `scrub` makes it change the
+ * row's number when dragged. Its actions show over its end while the pointer
+ * is on the row, so that one coming or going moves nothing beside it.
+ */
+function RowLabel({ label, className, title, scrub, actions = [] }: {
+  label: string; className?: string; title: string; scrub?: Scrub; actions?: LabelAction[];
+}) {
   return (
-    <div className="flex min-h-[26px] items-center gap-2 px-2.5">
-      <span
-        className={cn("w-[84px] shrink-0 truncate", onRevert ? "font-semibold text-sky-300" : "text-muted-foreground")}
-        title={onRevert ? `${label}: differs from the prefab` : label}
-      >
-        {label}
-      </span>
-      {children}
-      {onRevert && (
-        <Button variant="ghost" size="icon-xs" aria-label={`Revert ${label} to the prefab`} title="Revert to the prefab's value" onClick={onRevert}>
-          <Undo2 />
-        </Button>
+    <span className="relative flex w-[84px] shrink-0">
+      {scrub
+        ? <ScrubLabel scrub={scrub} className={cn("min-w-0 flex-1 truncate", className)} title={title}>{label}</ScrubLabel>
+        : <span className={cn("min-w-0 flex-1 truncate", className)} title={title}>{label}</span>}
+      {actions.length > 0 && (
+        <span className="invisible absolute inset-y-0 right-0 flex items-center bg-panel pl-1 group-hover/row:visible">
+          {actions.map((action) => (
+            <Button key={action.label} variant="ghost" size="icon-xs" className="size-4" aria-label={action.label} title={action.title} onClick={action.onClick}>
+              {action.icon}
+            </Button>
+          ))}
+        </span>
       )}
+    </span>
+  );
+}
+
+/**
+ * `onRevert` marks the value as an override of a prefab's and offers to drop
+ * it, from the label; `actions` are offered there too. `scrub` makes the
+ * label change the row's number when dragged.
+ */
+function Row({ label, onRevert, scrub, actions = [], children }: {
+  label: string; onRevert?: () => void; scrub?: Scrub; actions?: LabelAction[]; children: React.ReactNode;
+}) {
+  const all = onRevert
+    ? [...actions, { icon: <Undo2 />, label: `Revert ${label} to the prefab`, title: "Revert to the prefab's value", onClick: onRevert }]
+    : actions;
+  return (
+    <div className="group/row flex min-h-[26px] items-center gap-2 px-2.5">
+      <RowLabel
+        label={label} scrub={scrub} actions={all}
+        className={onRevert ? "font-semibold text-sky-300" : "text-muted-foreground"}
+        title={onRevert ? `${label}: differs from the prefab` : label}
+      />
+      {children}
     </div>
   );
 }
@@ -173,15 +170,32 @@ function AssetInput({ field, value, onChange }: { field: FieldDef; value: unknow
   );
 }
 
+/** What dragging the label of a number field's row does. */
+function fieldScrub(field: FieldDef, value: unknown, onChange: (value: number) => void): Scrub | undefined {
+  return field.type === "number" ? { value: Number(value), onChange, step: field.step, min: field.min, max: field.max } : undefined;
+}
+
+/** A number field's box, with its slider if the field asks for one, and its unit. */
+function NumberField({ field, value, onChange }: { field: FieldDef; value: number; onChange: (value: number) => void }) {
+  const slider = hasSlider(field);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      {slider && (
+        <NumberSlider
+          label={field.label ?? field.key} value={value} min={field.min} max={field.max} step={field.step}
+          stops={field.stops} snap={field.snap} onChange={onChange}
+        />
+      )}
+      <NumberInput className={slider ? "max-w-14" : undefined} value={value} step={field.step} min={field.min} max={field.max} onChange={onChange} />
+      {field.unit && <span className="w-6 shrink-0 text-[11px] text-muted-foreground">{field.unit}</span>}
+    </div>
+  );
+}
+
 function FieldInput({ field, value, onChange }: { field: FieldDef; value: unknown; onChange: (value: unknown) => void }) {
   switch (field.type) {
     case "number":
-      return (
-        <div className="flex flex-1 items-center gap-1.5">
-          <NumberInput value={Number(value)} step={field.step} min={field.min} max={field.max} onChange={onChange} />
-          {field.unit && <span className="w-6 text-[11px] text-muted-foreground">{field.unit}</span>}
-        </div>
-      );
+      return <NumberField field={field} value={Number(value)} onChange={onChange} />;
     case "boolean":
       return <Switch size="sm" checked={Boolean(value)} onCheckedChange={(checked) => onChange(checked)} />;
     case "color":
@@ -569,35 +583,28 @@ function ShaderPropertyRow({ property, stored, editable, onChange }: {
     const step = ranged ? (property.max! - property.min!) / 100 : 0.1;
     input = (
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {ranged && (
-          <input
-            type="range"
-            aria-label={label}
-            className="h-1 min-w-0 flex-[2] cursor-pointer accent-primary"
-            min={property.min}
-            max={property.max}
-            step="any"
-            value={value as number}
-            onChange={(event) => onChange(Math.round(Number(event.target.value) * 1000) / 1000)}
-          />
-        )}
-        <NumberInput value={value as number} step={step} min={property.min} max={property.max} onChange={onChange} />
+        {ranged && <NumberSlider label={label} value={value as number} min={property.min} max={property.max} onChange={onChange} />}
+        <NumberInput className={ranged ? "max-w-14" : undefined} value={value as number} step={step} min={property.min} max={property.max} onChange={onChange} />
       </div>
     );
   } else {
     input = <VecInput value={value as number[]} onChange={onChange} />;
   }
+  const ranged = property.min !== undefined && property.max !== undefined;
   return (
-    <div className="flex min-h-[26px] items-center gap-2 px-2.5">
-      <span className={cn("w-[84px] shrink-0 truncate", changed ? "text-foreground" : "text-muted-foreground")} title={`${label}: material.${property.name} in the shader`}>
-        {label}
-      </span>
+    <div className="group/row flex min-h-[26px] items-center gap-2 px-2.5">
+      <RowLabel
+        label={label}
+        className={changed ? "text-foreground" : "text-muted-foreground"}
+        title={`${label}: material.${property.name} in the shader`}
+        scrub={editable && property.type === "f32"
+          ? { value: value as number, onChange, step: ranged ? (property.max! - property.min!) / 100 : 0.1, min: property.min, max: property.max }
+          : undefined}
+        actions={editable && changed
+          ? [{ icon: <Undo2 />, label: `Reset ${label}`, title: "Back to the shader's default", onClick: () => onChange(undefined) }]
+          : []}
+      />
       {input}
-      {editable && changed && (
-        <Button variant="ghost" size="icon-xs" aria-label={`Reset ${label}`} title="Back to the shader's default" onClick={() => onChange(undefined)}>
-          <Undo2 />
-        </Button>
-      )}
     </div>
   );
 }
@@ -712,21 +719,21 @@ function LensEditor({ lensRef }: { lensRef: unknown }) {
   const { asset, doc } = useLens(lensRef);
   if (!asset || !doc || asset.package !== "project") return null;
   const update = (patch: Partial<LensDoc>) => void saveLens(asset.guid, { ...doc, ...patch });
+  // A lens is set the way the camera's own values are.
+  const fields = componentDef(CAMERA)?.fields ?? [];
   return (
     <div className="mx-2.5 mt-1 rounded-sm border bg-background/40 py-1">
       <div className="px-2.5 pb-0.5 text-[11px] text-muted-foreground">Lens preset: {asset.name}</div>
-      <Row label="Focal length">
-        <div className="flex flex-1 items-center gap-1.5">
-          <NumberInput value={doc.focalLength} step={1} min={8} max={300} onChange={(focalLength) => update({ focalLength })} />
-          <span className="w-6 text-[11px] text-muted-foreground">mm</span>
-        </div>
-      </Row>
-      <Row label="Aperture">
-        <div className="flex flex-1 items-center gap-1.5">
-          <NumberInput value={doc.aperture} step={0.1} min={0.7} max={32} onChange={(aperture) => update({ aperture })} />
-          <span className="w-6 text-[11px] text-muted-foreground">f</span>
-        </div>
-      </Row>
+      {LENS_KEYS.map((key) => {
+        const field = fields.find((f) => f.key === key);
+        if (!field) return null;
+        const set = (value: number) => update({ [key]: value });
+        return (
+          <Row key={key} label={field.label ?? key} scrub={fieldScrub(field, doc[key], set)}>
+            <NumberField field={field} value={doc[key]} onChange={set} />
+          </Row>
+        );
+      })}
     </div>
   );
 }
@@ -744,8 +751,9 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
   const cameraProps = camera ? resolvedProps(componentDef(CAMERA), camera) : {};
   const follows = isCamera || component.type === CAMERA_CONTROL;
   const lens = useLens(follows ? cameraProps.lens : null).doc ?? DEFAULT_LENS;
-  const base = isCamera ? lens : { ...lens, ...cameraOptics(lens, cameraProps) };
-  const optics = cameraOptics(base, props);
+  const base: Record<string, unknown> = isCamera ? lens : { ...lens, ...cameraOptics(lens, cameraProps), focusDistance: cameraProps.focusDistance };
+  const followedKeys: readonly string[] = isCamera ? LENS_KEYS : follows ? CAMERA_CONTROL_KEYS : [];
+  const optics = cameraOptics(lens, isCamera ? props : cameraProps);
   const followed = isCamera ? "lens" : "camera";
   return (
     <Section
@@ -758,8 +766,8 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
     >
       {!def && <div className="px-2.5 text-destructive">Unknown component. Is its package still in the project?</div>}
       {def?.fields.map((field) => {
-        const lensKey = follows ? LENS_KEYS.find((key) => key === field.key) : undefined;
-        const value = lensKey ? optics[lensKey] : props[field.key];
+        const lensKey = followedKeys.find((key) => key === field.key);
+        const value = lensKey ? props[field.key] ?? base[lensKey] : props[field.key];
         const offLens = lensKey !== undefined && props[field.key] != null && props[field.key] !== base[lensKey];
         const label = field.label ?? field.key;
         const overridden = origin?.overridden.has(overrideKey(component.type, field.key));
@@ -775,19 +783,16 @@ function ComponentSection({ entity, component, origin }: { entity: Entity; compo
         }
         return (
           <div key={field.key}>
-            <Row label={label} onRevert={overridden ? () => revertOverride(entity.id, component.type, field.key) : undefined}>
+            <Row
+              label={label}
+              onRevert={overridden ? () => revertOverride(entity.id, component.type, field.key) : undefined}
+              scrub={fieldScrub(field, value, (next) => setComponentProp(entity.id, component.type, field.key, next))}
+              actions={offLens ? [{
+                icon: <Link2 />, label: `Set ${label} back to the ${followed}`, title: `Follow the ${followed} again`,
+                onClick: () => setComponentProp(entity.id, component.type, field.key, null),
+              }] : []}
+            >
               <FieldInput field={field} value={value} onChange={(value) => setComponentProp(entity.id, component.type, field.key, value)} />
-              {offLens && (
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={`Set ${label} back to the ${followed}`}
-                  title={`Follow the ${followed} again`}
-                  onClick={() => setComponentProp(entity.id, component.type, field.key, null)}
-                >
-                  <Undo2 />
-                </Button>
-              )}
               {own && EXPOSABLE.has(field.type) && (def?.script !== undefined || exposed !== undefined) && (
                 <Button
                   variant="ghost"

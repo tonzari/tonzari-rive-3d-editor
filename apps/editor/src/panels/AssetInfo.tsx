@@ -1,14 +1,14 @@
 // What the asset picked in the project panel is: an overview to read before
-// putting it to use.
+// putting it to use. With no asset picked, the same for the package in view.
 import {
   type AssetRecord, type AssetType, type ComponentDef, type FieldDef, type LensDoc, type MaterialDoc, type PrefabDoc,
   type SceneDoc, componentId,
 } from "@rive3d/core";
-import { Aperture, Box, Clapperboard, Code2, Image as ImageIcon, Palette, Puzzle, Shapes, X } from "lucide-react";
+import { Aperture, Box, Clapperboard, Code2, FolderOpen, Image as ImageIcon, Package, Palette, Puzzle, Shapes, X } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api, assetUrl } from "@/lib/api";
-import { buildList, useEditor } from "@/store/editor";
+import { type PackageInfo as PackageRecord, api, assetUrl } from "@/lib/api";
+import { applyAsset, buildList, useEditor } from "@/store/editor";
 
 export const TYPE_ICONS: Record<AssetType, typeof Box> = {
   scene: Clapperboard, model: Box, material: Palette, shader: Code2, prefab: Shapes, component: Puzzle, texture: ImageIcon,
@@ -220,34 +220,87 @@ function TextureInfo({ asset }: { asset: AssetRecord }) {
   );
 }
 
-export function AssetInfo({ asset, onClose }: { asset: AssetRecord; onClose: () => void }) {
-  const Icon = TYPE_ICONS[asset.type];
-  const pkg = useEditor((s) => s.project?.packages.find((p) => p.name === asset.package));
+function InfoColumn({ icon: Icon, name, kind, onClose, children }: {
+  icon: typeof Box; name: string; kind: string; onClose: () => void; children: ReactNode;
+}) {
   return (
     <div className="flex w-72 shrink-0 flex-col border-l">
       <div className="flex h-7 shrink-0 items-center gap-1.5 border-b pr-1 pl-2.5">
         <Icon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
-        <span className="truncate">{asset.name}</span>
-        <span className="text-[10px] text-muted-foreground">{asset.type}</span>
-        <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Close info" onClick={onClose}>
+        <span className="truncate">{name}</span>
+        <span className="text-[10px] text-muted-foreground">{kind}</span>
+        <Button variant="ghost" size="icon-xs" className="ml-auto" aria-label="Hide info" title="Hide info" onClick={onClose}>
           <X />
         </Button>
       </div>
-      <div className="grid min-h-0 flex-1 content-start gap-3 overflow-auto p-2.5 text-[12px]">
-        <p className="leading-snug text-muted-foreground">{TYPE_ABOUT[asset.type]}</p>
-        {asset.type === "component" && <ComponentInfo asset={asset} />}
-        {asset.type === "prefab" && <PrefabInfo asset={asset} />}
-        {asset.type === "scene" && <SceneInfo asset={asset} />}
-        {asset.type === "material" && <MaterialInfo asset={asset} />}
-        {asset.type === "lens" && <LensInfo asset={asset} />}
-        {asset.type === "texture" && <TextureInfo asset={asset} />}
-        <Section title="How to use it"><span>{TYPE_HINTS[asset.type]}.</span></Section>
-        <Section title="File">
-          <Fact label="Package">{pkg?.displayName ?? asset.package}{pkg?.readOnly ? " (read-only)" : ""}</Fact>
-          <Fact label="Path"><span className="select-text">{asset.path}</span></Fact>
-          {asset.source && <Fact label="Imported from">{asset.source.fileName}</Fact>}
-        </Section>
-      </div>
+      <div className="grid min-h-0 flex-1 content-start gap-3 overflow-auto p-2.5 text-[12px]">{children}</div>
     </div>
+  );
+}
+
+export function AssetInfo({ asset, onClose }: { asset: AssetRecord; onClose: () => void }) {
+  const pkg = useEditor((s) => s.project?.packages.find((p) => p.name === asset.package));
+  return (
+    <InfoColumn icon={TYPE_ICONS[asset.type]} name={asset.name} kind={asset.type} onClose={onClose}>
+      <p className="leading-snug text-muted-foreground">{TYPE_ABOUT[asset.type]}</p>
+      {asset.type === "component" && <ComponentInfo asset={asset} />}
+      {asset.type === "prefab" && <PrefabInfo asset={asset} />}
+      {asset.type === "scene" && <SceneInfo asset={asset} />}
+      {asset.type === "material" && <MaterialInfo asset={asset} />}
+      {asset.type === "lens" && <LensInfo asset={asset} />}
+      {asset.type === "texture" && <TextureInfo asset={asset} />}
+      {asset.type === "shader" && (
+        <Button variant="outline" size="sm" className="justify-self-start" onClick={() => void applyAsset(asset.guid)}>
+          <Code2 />
+          {asset.package === "project" ? "Edit code" : "View code"}
+        </Button>
+      )}
+      <Section title="How to use it"><span>{TYPE_HINTS[asset.type]}.</span></Section>
+      <Section title="File">
+        <Fact label="Package">{pkg?.displayName ?? asset.package}{pkg?.readOnly ? " (read-only)" : ""}</Fact>
+        <Fact label="Path"><span className="select-text">{asset.path}</span></Fact>
+        {asset.source && <Fact label="Imported from">{asset.source.fileName}</Fact>}
+      </Section>
+    </InfoColumn>
+  );
+}
+
+const plural = (type: AssetType, count: number) => (count === 1 ? type : type === "lens" ? "lenses" : `${type}s`);
+
+export function PackageInfo({ pkg, assets, onClose }: { pkg: PackageRecord; assets: AssetRecord[]; onClose: () => void }) {
+  const own = pkg.source === "project";
+  const counts = new Map<AssetType, number>();
+  for (const asset of assets) counts.set(asset.type, (counts.get(asset.type) ?? 0) + 1);
+  return (
+    <InfoColumn icon={own ? FolderOpen : Package} name={pkg.displayName} kind={own ? "project" : "package"} onClose={onClose}>
+      <p className="leading-snug text-muted-foreground">
+        {own
+          ? "The project's own assets, which are edited in place."
+          : pkg.source === "builtin"
+            ? "A package that ships with the editor. Its assets are read-only."
+            : "A package this project uses. Its assets are read-only; copy a material or shader to the project to change it."}
+      </p>
+      {pkg.description && <p className="leading-snug select-text">{pkg.description}</p>}
+      <Section title={assets.length > 0 ? `Contains ${assets.length} ${assets.length === 1 ? "asset" : "assets"}` : "Contains nothing yet"}>
+        {[...counts].sort(([a], [b]) => a.localeCompare(b)).map(([type, count]) => {
+          const Icon = TYPE_ICONS[type];
+          return (
+            <div key={type} className="flex items-center gap-1.5">
+              <Icon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.5} />
+              {count} {plural(type, count)}
+            </div>
+          );
+        })}
+      </Section>
+      <Section title="Package">
+        <Fact label="Name"><span className="select-text">{pkg.name}</span></Fact>
+        <Fact label="Version">{pkg.version}</Fact>
+        <Fact label="Source">
+          <span className="break-all select-text">{own ? "This project" : pkg.source === "builtin" ? "Ships with the editor" : pkg.source}</span>
+        </Fact>
+        <Fact label="Folder"><span className="break-all select-text">{pkg.dir}</span></Fact>
+        <Fact label="Editing">{pkg.readOnly ? "Read-only" : "In place"}</Fact>
+      </Section>
+    </InfoColumn>
   );
 }

@@ -92,8 +92,25 @@ function CameraGizmo({ props }: { props: Record<string, unknown> }) {
     ref.current?.updateProjectionMatrix();
     helper.current?.update();
   });
+  // What is in focus, as the frame the camera sees at that distance.
+  const focus = Number(props.focusDistance);
+  const focusFrame = useMemo(() => {
+    const y = Math.tan(THREE.MathUtils.degToRad(fov / 2)) * focus;
+    const x = y * (width / height);
+    return new THREE.BufferGeometry().setFromPoints([[-x, -y], [x, -y], [x, y], [-x, y]].map(([px, py]) => new THREE.Vector3(px, py, -focus)));
+  }, [fov, focus, width, height]);
+  useEffect(() => () => focusFrame.dispose(), [focusFrame]);
   // Far is clamped so the frustum drawing stays a readable size.
-  return <perspectiveCamera ref={ref} fov={fov} aspect={width / height} near={Number(props.near)} far={Math.min(Number(props.far), 4)} />;
+  return (
+    <>
+      <perspectiveCamera ref={ref} fov={fov} aspect={width / height} near={Number(props.near)} far={Math.min(Number(props.far), 4)} />
+      {props.depthOfField !== false && focus > 0 && (
+        <lineLoop geometry={focusFrame} raycast={() => null}>
+          <lineBasicMaterial color="#5eead4" transparent opacity={0.7} />
+        </lineLoop>
+      )}
+    </>
+  );
 }
 
 function LightGizmo({ props }: { props: Record<string, unknown> }) {

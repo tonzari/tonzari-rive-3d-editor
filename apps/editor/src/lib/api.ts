@@ -158,6 +158,8 @@ export const api = {
   rivePull: () => request<RiveSyncResult>("/api/rive/pull", { method: "POST" }),
   /** Pulls first, so that what was made in Rive since is not lost. */
   rivePush: () => request<RiveSyncResult>("/api/rive/push", { method: "POST" }),
+  /** Opens the preview's build in Rive's own window, for the status bar it draws only there. */
+  riveWindow: () => request<{ ok: boolean }>("/api/preview/window", { method: "POST" }),
   riveOpen: () => request<{ url: string }>("/api/rive/open", { method: "POST" }),
   startLogin: () => request<{ running: boolean }>("/api/build/login", { method: "POST" }),
   cancelLogin: () => request<{ running: boolean }>("/api/build/login", { method: "DELETE" }),

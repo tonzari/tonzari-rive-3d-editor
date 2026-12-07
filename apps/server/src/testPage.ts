@@ -203,6 +203,11 @@ const SCRIPT = String.raw`
         status.textContent = "Playing · loaded in " + Math.round(performance.now() - started) + " ms";
         log("in", "loaded " + fileName);
         describe(instance);
+        // The runtime's own count, once a second: frames drawn, and the time
+        // it spent advancing and drawing each, which leaves out the GPU's.
+        instance.enableFPSCounter((fps) => {
+          $("fps").textContent = " · " + Math.round(fps) + " fps, " + Number(instance.frameTime).toFixed(1) + " ms a frame";
+        });
         canvas.focus();
       },
       onLoadError: (event) => {
@@ -476,7 +481,7 @@ export function testPage(options: TestPageOptions): string {
 <main id="stage">
   <div>
     <div id="container"></div>
-    <p class="hint">Drag the blue corner to resize the container. Click the riv to give it the keyboard. Drawing at <span id="surface">…</span></p>
+    <p class="hint">Drag the blue corner to resize the container. Click the riv to give it the keyboard. Drawing at <span id="surface">…</span><span id="fps"></span></p>
   </div>
 </main>
 <aside>

@@ -24,6 +24,11 @@ struct Frame {
     lightVec: array<vec4<f32>, 4>,
     // rgb: colour times intensity, w: range of a point light
     lightColor: array<vec4<f32>, 4>,
+    // xyz: the way the camera looks
+    cameraDir: vec4<f32>,
+    // x: distance in focus, y: blur far behind it, in the widest blur drawn;
+    // 0 when the camera has no depth of field
+    focus: vec4<f32>,
 };
 
 // The compiler writes `struct Material` on the next line: the model matrix,
@@ -80,6 +85,15 @@ fn lighting(s: Surface) -> vec3<f32> {
     return total;
 }
 
+// How far out of focus a point is: 0.5 in focus, towards 0 in front of it and
+// towards 1 behind. The depth of field passes read it from the alpha of what
+// was drawn. Without depth of field it is 1, and the alpha is opacity.
+fn focusAlpha(worldPos: vec3<f32>) -> f32 {
+    let depth = max(dot(worldPos - frame.cameraPos.xyz, frame.cameraDir.xyz), 0.0001);
+    let blur = clamp(frame.focus.y * (depth - frame.focus.x) / depth, -1.0, 1.0);
+    return select(1.0, blur * 0.5 + 0.5, frame.focus.y > 0.0);
+}
+
 @vertex fn vs(
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -108,5 +122,5 @@ fn lighting(s: Surface) -> vec3<f32> {
     s.color = toLinear(material.color.rgb) * toLinear(texel.rgb);
     s.viewDir = normalize(frame.cameraPos.xyz - in.worldPos);
     s.time = frame.info.y;
-    return vec4<f32>(toSrgb(shade(s)), 1.0);
+    return vec4<f32>(toSrgb(shade(s)), focusAlpha(in.worldPos));
 }

@@ -60,6 +60,8 @@ const KEPT = new Set(["rive.yaml", "scene.rml", OWNED_FILE, "AGENTS.md", "CLAUDE
 const RUNTIME_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../runtime/src");
 const RUNTIME_FILES = ["main.as", "engine.as", "glb_loader.as"] as const;
 const MAX_LIGHTS = 4;
+/** The passes of `dof.wgsl`, in the order the runtime knows them by. */
+const DOF_PASSES = ["prefilter", "blur", "combine"] as const;
 
 /** The view model property that names the current scene and, when set, changes it. */
 export const SCENE_PROPERTY = "scene";
@@ -331,7 +333,9 @@ export async function compileScenes(
   const draws: unknown[] = [];
   const lights: unknown[] = [];
   const behaviours: string[] = [];
-  let camera: { entity: number; focalLength: number; aperture: number; near: number; far: number } | null = null;
+  let camera: {
+    entity: number; focalLength: number; aperture: number; focusDistance: number; depthOfField: number; near: number; far: number;
+  } | null = null;
   let cameraIsMain = false;
 
   /** What the camera on an entity shoots with: its own values over its lens's. */
@@ -366,6 +370,9 @@ export async function compileScenes(
         const optics = await opticsOf(entity);
         if (!optics) warnings.push(`${entity.name}: Camera Control is not on a camera, so it does nothing`);
         Object.assign(props, cameraOptics({ ...DEFAULT_LENS, ...optics }, props));
+        const cameraInstance = entity.components.find((c) => c.type === CAMERA);
+        const cameraProps = cameraInstance ? resolvedProps(project.components.get(CAMERA), cameraInstance) : {};
+        if (typeof props.focusDistance !== "number") props.focusDistance = Number(cameraProps.focusDistance ?? 5);
       }
 
       if (instance.type === MESH_RENDERER) {
@@ -422,8 +429,10 @@ export async function compileScenes(
           camera = {
             entity: index,
             focalLength: round(optics.focalLength),
-            // Nothing draws with it yet.
             aperture: round(optics.aperture),
+            focusDistance: Number(props.focusDistance),
+            // The runtime's JSON reader has numbers, not booleans.
+            depthOfField: props.depthOfField === false ? 0 : 1,
             near: Number(props.near),
             far: Number(props.far),
           };
@@ -749,7 +758,7 @@ export async function compileScenes(
       name: "Default Camera", parent: -1,
       t: [...eye.toArray(), ...[rotation.x, rotation.y, rotation.z].map(MathUtils.radToDeg), 1, 1, 1].map(round),
     });
-    camera = { entity: entities.length - 1, focalLength: 33, aperture: DEFAULT_LENS.aperture, near: 0.1, far: 200 };
+    camera = { entity: entities.length - 1, focalLength: 33, aperture: DEFAULT_LENS.aperture, focusDistance: 10, depthOfField: 0, near: 0.1, far: 200 };
   }
 
   // The runtime's JSON reader widens bytes to characters, so keep it ASCII.
@@ -789,6 +798,10 @@ export async function compileScenes(
 
   for (const file of RUNTIME_FILES) await put(`${SCRIPT_DIR}/${file}`, await readFile(join(RUNTIME_DIR, file)));
   await put(`${FILE_PREFIX}standard.wgsl`, withPrelude(await readFile(join(RUNTIME_DIR, "standard.wgsl"), "utf8"), []));
+  // Each pass of the depth of field is a shader of its own, with what the
+  // file holds ahead of the first pass in front.
+  const [dofShared, ...dofPasses] = (await readFile(join(RUNTIME_DIR, "dof.wgsl"), "utf8")).split(/^\/\/#pass (\w+)\n/m);
+  for (const name of DOF_PASSES) await put(`${FILE_PREFIX}dof_${name}.wgsl`, dofShared + dofPasses[dofPasses.indexOf(name) + 1]);
   const writtenShaders: CompileResult["shaders"] = [];
   for (const [guid, file] of shaderFiles) {
     const { source, declared } = await shaderSource(guid, file, guid);
@@ -886,6 +899,12 @@ export async function compileScenes(
     "",
     "export function surfaceShader(context: Context, index: i32): GPUShaderModule? {",
     cases(["standard", ...[...shaderFiles.keys()].map((g) => `shader_${g}`)].map((n) => FILE_PREFIX + n), "shader"),
+    "    return null;",
+    "}",
+    "",
+    "/// A pass of the depth of field: 0 prefilter, 1 blur, 2 combine.",
+    "export function dofShader(context: Context, index: i32): GPUShaderModule? {",
+    cases(DOF_PASSES.map((n) => `${FILE_PREFIX}dof_${n}`), "shader"),
     "    return null;",
     "}",
     "",
